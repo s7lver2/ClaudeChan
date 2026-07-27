@@ -1,0 +1,32 @@
+<svg viewBox="0 0 1200 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="claude-chan workflow">
+  <defs>
+    <style>
+      .mono { font-family: 'SF Mono', 'Consolas', 'Menlo', monospace; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="320" fill="#14120e"/>
+
+  <!-- corner ticks, bespoke frame instead of a full grid -->
+  <g stroke="#8fae7d" stroke-width="2" opacity="0.55">
+    <path d="M28 28 L28 60 M28 28 L60 28" fill="none"/>
+    <path d="M1172 28 L1172 60 M1172 28 L1140 28" fill="none"/>
+    <path d="M28 292 L28 260 M28 292 L60 292" fill="none"/>
+    <path d="M1172 292 L1172 260 M1172 292 L1140 292" fill="none"/>
+  </g>
+
+  <!-- terminal prompt line -->
+  <text x="64" y="92" class="mono" font-size="18" fill="#7fae6b">$ workflow --status</text>
+  <text x="64" y="120" class="mono" font-size="18" fill="#8b877c">→ claude-chan <tspan fill="#e88a6c">online</tspan> · ponytail:full · impeccable:on</text>
+  <circle cx="380" cy="115" r="4" fill="#e88a6c"/>
+
+  <!-- wordmark -->
+  <text x="60" y="228" class="mono" font-size="88" font-weight="600" fill="#f4efe4">claude<tspan fill="#8fae7d">-chan</tspan></text>
+  <text x="64" y="266" class="mono" font-size="20" fill="#8b877c">the workflow that reads itself, and forgets less on purpose (｡•̀ᴗ-)✧</text>
+
+  <!-- small bracket motif, echoes the corner ticks -->
+  <g stroke="#3a362d" stroke-width="1.5" fill="none">
+    <path d="M1000 60 L1030 60 L1030 90"/>
+    <path d="M1140 200 L1110 200 L1110 170"/>
+  </g>
+</svg>

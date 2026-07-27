@@ -1,0 +1,24 @@
+<svg viewBox="0 0 1200 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="tool call comparison chart">
+  <defs>
+    <style>
+      .mono { font-family: 'SF Mono', 'Consolas', 'Menlo', monospace; }
+      .label { fill: #f4efe4; font-size: 14px; }
+      .sub { fill: #8b877c; font-size: 12px; }
+    </style>
+  </defs>
+  <rect width="1200" height="300" fill="#14120e"/>
+  <text x="40" y="40" class="mono label" font-size="18">Tool calls to understand a mid-size repo</text>
+  <text x="40" y="60" class="mono sub">illustrative example, not a formal benchmark</text>
+
+  <text x="40" y="118" class="mono sub">ls + view file by file</text>
+  <rect x="260" y="100" width="480" height="22" fill="#3a362d"/>
+  <text x="750" y="116" class="mono sub">~12 calls</text>
+
+  <text x="40" y="178" class="mono sub">workflow MCP</text>
+  <rect x="260" y="160" width="120" height="22" fill="#8fae7d"/>
+  <text x="390" y="176" class="mono sub">~3 calls</text>
+  <text x="40" y="200" class="mono sub" font-size="11">tree() once → grep() to locate → read() batched</text>
+
+  <text x="700" y="200" class="mono label" font-size="36" fill="#e88a6c">~4x fewer calls</text>
+  <text x="700" y="222" class="mono sub">fewer round-trips, less repeated context per call</text>
+</svg>

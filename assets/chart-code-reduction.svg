@@ -1,0 +1,35 @@
+<svg viewBox="0 0 1200 340" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="code reduction chart">
+  <defs>
+    <style>
+      .mono { font-family: 'SF Mono', 'Consolas', 'Menlo', monospace; }
+      .label { fill: #f4efe4; font-size: 14px; }
+      .sub { fill: #8b877c; font-size: 12px; }
+    </style>
+  </defs>
+  <rect width="1200" height="340" fill="#14120e"/>
+  <text x="40" y="40" class="mono label" font-size="18">Lines of code, before / after ponytail</text>
+  <text x="40" y="60" class="mono sub">source: DietrichGebert/ponytail benchmarks (agentic run, n=4, Haiku 4.5)</text>
+
+  <!-- Date picker -->
+  <text x="40" y="120" class="mono sub">date picker</text>
+  <rect x="180" y="102" width="404" height="22" fill="#3a362d"/>
+  <text x="592" y="118" class="mono sub">404</text>
+  <rect x="180" y="130" width="23" height="22" fill="#8fae7d"/>
+  <text x="211" y="146" class="mono sub">23</text>
+
+  <!-- Color picker -->
+  <text x="40" y="200" class="mono sub">color picker</text>
+  <rect x="180" y="182" width="287" height="22" fill="#3a362d"/>
+  <text x="475" y="198" class="mono sub">287</text>
+  <rect x="180" y="210" width="23" height="22" fill="#8fae7d"/>
+  <text x="211" y="226" class="mono sub">23</text>
+
+  <!-- legend -->
+  <rect x="180" y="270" width="16" height="16" fill="#3a362d"/>
+  <text x="204" y="283" class="mono sub">without ponytail</text>
+  <rect x="360" y="270" width="16" height="16" fill="#8fae7d"/>
+  <text x="384" y="283" class="mono sub">with ponytail (full)</text>
+
+  <text x="700" y="120" class="mono label" font-size="42" fill="#e88a6c">-94%</text>
+  <text x="700" y="145" class="mono sub">worst case, both examples above</text>
+</svg>

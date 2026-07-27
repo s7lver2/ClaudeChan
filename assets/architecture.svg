@@ -1,0 +1,73 @@
+<svg viewBox="0 0 1200 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="architecture diagram">
+  <defs>
+    <style>
+      .mono { font-family: 'SF Mono', 'Consolas', 'Menlo', monospace; }
+      .box { fill: #1b1914; stroke: #3a362d; stroke-width: 1.5; rx: 6; }
+      .label { fill: #f4efe4; font-size: 16px; }
+      .sub { fill: #8b877c; font-size: 12px; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="420" fill="#14120e"/>
+
+  <!-- session start -->
+  <rect x="40" y="30" width="220" height="70" class="box"/>
+  <text x="60" y="58" class="mono label">SessionStart hook</text>
+  <text x="60" y="78" class="mono sub">hooks/session-start.sh</text>
+
+  <!-- arrow down -->
+  <path d="M150 100 L150 140" stroke="#8fae7d" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- conventions -->
+  <rect x="40" y="140" width="220" height="70" class="box"/>
+  <text x="60" y="168" class="mono label">PROJECT-CONVENTIONS.md</text>
+  <text x="60" y="188" class="mono sub">read once, always cheap</text>
+
+  <path d="M260 175 L340 175" stroke="#8fae7d" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- study-workflow -->
+  <rect x="340" y="140" width="220" height="70" class="box"/>
+  <text x="360" y="168" class="mono label">study-workflow</text>
+  <text x="360" y="188" class="mono sub">+ /study manual re-read</text>
+
+  <path d="M560 175 L640 175" stroke="#8fae7d" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- MCP -->
+  <rect x="640" y="60" width="240" height="230" class="box"/>
+  <text x="660" y="90" class="mono label">MCP · workflow</text>
+  <text x="660" y="112" class="mono sub">tree · read · grep</text>
+  <text x="660" y="130" class="mono sub">patch · write · run</text>
+  <line x1="660" y1="145" x2="860" y2="145" stroke="#3a362d"/>
+  <text x="660" y="168" class="mono sub">batched reads,</text>
+  <text x="660" y="186" class="mono sub">grep before read,</text>
+  <text x="660" y="204" class="mono sub">patch before write,</text>
+  <text x="660" y="222" class="mono sub">capped run() output</text>
+
+  <path d="M880 175 L960 175" stroke="#8fae7d" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- output -->
+  <rect x="960" y="140" width="200" height="70" class="box"/>
+  <text x="980" y="168" class="mono label">claude-chan</text>
+  <text x="980" y="188" class="mono sub">kawaii tone, exact code</text>
+
+  <!-- ponytail + impeccable feeding into claude-chan -->
+  <rect x="640" y="330" width="220" height="60" class="box"/>
+  <text x="660" y="358" class="mono label">ponytail</text>
+  <text x="660" y="376" class="mono sub">MIT · laziest-diff ladder</text>
+
+  <rect x="880" y="330" width="220" height="60" class="box"/>
+  <text x="900" y="358" class="mono label">impeccable</text>
+  <text x="900" y="376" class="mono sub">Apache 2.0 · anti-slop</text>
+
+  <path d="M750 330 L750 290" stroke="#e88a6c" stroke-width="2" stroke-dasharray="4 4" marker-end="url(#arrow2)"/>
+  <path d="M990 330 L990 290" stroke="#e88a6c" stroke-width="2" stroke-dasharray="4 4" marker-end="url(#arrow2)"/>
+
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#8fae7d"/>
+    </marker>
+    <marker id="arrow2" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#e88a6c"/>
+    </marker>
+  </defs>
+</svg>
