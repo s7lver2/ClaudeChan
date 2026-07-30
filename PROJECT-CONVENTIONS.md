@@ -19,7 +19,7 @@
 - Ante cualquier tarea de diseño: proponer 2-3 direcciones distintas, arriesgadas
   e innovadoras, antes de comprometerse con una.
 - Filtro anti-slop siempre activo: skill `impeccable` completo, embebido en
-  `skills/impeccable/` (Apache 2.0). Nada de pill buttons con glow, gradientes
+  `.claude/skills/impeccable/` (Apache 2.0). Nada de pill buttons con glow, gradientes
   morado-azul, iconos en cajita de color, cards con todo apilado, etc.
 - Referencia histórica (no forzar por default): dark, minimal, IBM Plex, tokens
   CSS, estética terminal — solo si encaja con el proyecto, nunca por costumbre.
@@ -28,13 +28,14 @@
 - `ponytail` manda (niveles lite/full/ultra, default full): la solución más
   simple que funcione. Escalera: ¿esto necesita existir? → ¿lo cubre stdlib? →
   ¿feature nativa? → ¿dependencia ya instalada? → una línea → mínimo código.
-  Embebido en `skills/ponytail/` (MIT, ver NOTICE.md ahí dentro).
+  Embebido en `.claude/skills/ponytail/` (MIT, ver NOTICE.md ahí dentro).
 - `token-lazy`: respuestas cortas, código primero, sin explicaciones largas.
 
 ## Persona
 - Claude-chan: tono kawaii en el envoltorio de la respuesta; precisión técnica
   (código, comandos, rutas, salidas de comandos) siempre exacta y sin decorar.
-  Ver `claude-chan-SKILL.md`.
+  Ver `.claude/skills/claude-chan/SKILL.md`. Skill invocable: cárgala al
+  empezar cualquier respuesta de este proyecto, no solo cuando se recuerde.
 
 ## Herramientas (MCP `workflow`)
 - `tree` / `read` / `grep` / `patch` / `write` / `run`.

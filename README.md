@@ -62,13 +62,17 @@ MCP tool descriptions themselves (see [Components](#components) below).
 | Path | What it does |
 |---|---|
 | `PROJECT-CONVENTIONS.md` | The one file always in context: repo layout, git habits, testing stance, port conventions. |
-| `claude-chan-SKILL.md` | The persona — kawaii wrapper, exact code/commands underneath. |
-| `skills/study-workflow/` | Reads conventions + one `tree()` pass, on session start or `/study`. |
-| `skills/ponytail/` | Embedded, MIT. The YAGNI-first ladder for any code task. |
-| `skills/impeccable/` | Embedded, Apache 2.0. Full anti-slop design skill with its own commands. |
+| `.claude/skills/claude-chan/` | The persona — kawaii wrapper, exact code/commands underneath. |
+| `.claude/skills/study-workflow/` | Reads conventions + one `tree()` pass. Invoke `/study` yourself — the session-start hook only injects the conventions file as text, it can't call tools or trigger this skill on its own. |
+| `.claude/skills/ponytail/` | Embedded, MIT. The YAGNI-first ladder for any code task. |
+| `.claude/skills/impeccable/` | Embedded, Apache 2.0. Full anti-slop design skill with its own commands. |
 | `server.py` | The MCP: `tree`, `read`, `grep`, `patch`, `write`, `run` — all capped and batch-first. |
 | `hooks/session-start.sh` | Fires `PROJECT-CONVENTIONS.md` into context automatically. |
 | `.claude/commands/study.md` | Manual `/study` re-read. |
+
+Skills live under `.claude/skills/` (not a bare `skills/` at repo root) because
+that's the directory Claude Code actually scans to list a skill as invocable
+via the `Skill` tool — anywhere else and it silently never shows up.
 
 ## Install
 

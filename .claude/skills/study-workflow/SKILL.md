@@ -14,9 +14,13 @@ description: Lee las convenciones del workflow personal (PROJECT-CONVENTIONS.md)
    una tarea concreta lo pida, siguiendo las reglas de `read`/`grep` del MCP.
 
 ## Cuándo se dispara
-- **Automático**: hook `SessionStart` (ver `hooks/session-start.sh`).
-- **Manual**: comando `/study` — fuerza una relectura completa, útil después de
-  reestructurar carpetas o cambiar convenciones.
+- **Manual, pero úsalo proactivamente**: comando `/study`. El hook
+  `SessionStart` (ver `hooks/session-start.sh`) solo inyecta
+  `PROJECT-CONVENTIONS.md` como texto — un hook no puede invocar tools ni
+  skills, así que el paso 2 (`tree`) y el paso 3 (README) NUNCA ocurren solos.
+  Invoca `/study` tú mismo justo después de clonar/instalar el workflow, y de
+  nuevo tras reestructurar carpetas o cambiar convenciones. No esperes a que
+  el usuario pregunte si lo estás usando.
 
 ## Salida esperada
 Un resumen de 3-5 líneas, no más: tipo de proyecto detectado, si respeta las

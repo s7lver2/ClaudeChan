@@ -33,8 +33,15 @@ fi
   || echo "aviso: no se pudo instalar 'mcp' — el MCP workflow no arrancara"
 command -v node >/dev/null || echo "aviso: node no encontrado — los scripts de impeccable no correran"
 
-mkdir -p "$ROOT/.claude/commands"
+mkdir -p "$ROOT/.claude/commands" "$ROOT/.claude/skills"
 cp "$DEST/.claude/commands/study.md" "$ROOT/.claude/commands/study.md"
+
+# Sin esto los skills (ponytail, impeccable, study-workflow, claude-chan) quedan
+# como ficheros sueltos en workflow/ y Claude Code nunca los lista como invocables.
+for skill in ponytail impeccable study-workflow claude-chan; do
+  rm -rf "$ROOT/.claude/skills/$skill"
+  cp -r "$DEST/.claude/skills/$skill" "$ROOT/.claude/skills/$skill"
+done
 
 # El clon es un repo dentro del repo: ignorarlo o git lo trata como submodulo roto.
 if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
@@ -63,4 +70,7 @@ PY
 claude mcp add workflow -- "$PY" "$DEST_W/server.py" 2>/dev/null \
   || echo "MCP 'workflow' ya registrado (o CLI 'claude' no disponible aqui)"
 
-echo "listo — workflow activo en este proyecto"
+echo "listo — workflow instalado en este proyecto"
+echo "IMPORTANTE: el MCP 'workflow' solo carga al arrancar el proceso — reinicia"
+echo "esta sesion de Claude Code antes de seguir. Tras reiniciar, corre /study"
+echo "para forzar la primera lectura completa de convenciones + tree del repo."
