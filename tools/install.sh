@@ -38,9 +38,11 @@ cp "$DEST/.claude/commands/study.md" "$ROOT/.claude/commands/study.md"
 
 # Sin esto los skills (ponytail, impeccable, study-workflow, claude-chan) quedan
 # como ficheros sueltos en workflow/ y Claude Code nunca los lista como invocables.
-for skill in ponytail impeccable study-workflow claude-chan; do
+# Copia todo lo que haya en .claude/skills/ del workflow (incluye las skills de video si se vendorearon).
+for dir in "$DEST"/.claude/skills/*/; do
+  skill="$(basename "$dir")"
   rm -rf "$ROOT/.claude/skills/$skill"
-  cp -r "$DEST/.claude/skills/$skill" "$ROOT/.claude/skills/$skill"
+  cp -r "$dir" "$ROOT/.claude/skills/$skill"
 done
 
 # El clon es un repo dentro del repo: ignorarlo o git lo trata como submodulo roto.
