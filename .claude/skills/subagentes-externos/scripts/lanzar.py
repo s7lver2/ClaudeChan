@@ -43,31 +43,44 @@ _indice = {"lote": 0, "tareas": []}
 _ruta_indice = None
 
 
+def _leer():
+    try:
+        return json.loads(_ruta_indice.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"lote": 0, "tareas": []}
+
+
 def indice_iniciar(tareas):
+    """Añade las tareas al índice sin borrar las de otros lotes que sigan en marcha."""
     global _ruta_indice
     _ruta_indice = pathlib.Path.cwd() / ".subagentes" / "vivo.json"
-    _indice["lote"] = int(time.time() * 1000)
-    _indice["tareas"] = [{"id": t["id"], "modelo": t["modelo"], "cli": t["cli"], "estado": "EN_COLA",
-                          "inicio_ms": 0, "fin_ms": None, "log": ""} for t in tareas]
-    indice_guardar()
+    nuevas = [{"id": t["id"], "modelo": t["modelo"], "cli": t["cli"], "estado": "EN_COLA",
+               "inicio_ms": 0, "fin_ms": None, "log": ""} for t in tareas]
+    with _candado:
+        previo = _leer()["tareas"] if _ruta_indice.exists() else []
+        ids = {t["id"] for t in nuevas}
+        _indice["lote"] = int(time.time() * 1000)
+        _indice["tareas"] = [f for f in previo if f["id"] not in ids] + nuevas
+        _guardar()
 
 
 def indice_actualizar(id_, **campos):
     if _ruta_indice is None:
         return
     with _candado:
+        # Se relee el archivo: otro lanzar.py puede haber añadido o cambiado filas desde la última vez.
+        _indice["tareas"] = _leer()["tareas"]
         for fila in _indice["tareas"]:
             if fila["id"] == id_:
                 fila.update(campos)
-    indice_guardar()
+        _guardar()
 
 
-def indice_guardar():
-    with _candado:
-        _ruta_indice.parent.mkdir(parents=True, exist_ok=True)
-        temporal = _ruta_indice.with_suffix(".tmp")
-        temporal.write_text(json.dumps(_indice, ensure_ascii=False), encoding="utf-8")
-        os.replace(temporal, _ruta_indice)  # el panel nunca lee un archivo a medias
+def _guardar():
+    _ruta_indice.parent.mkdir(parents=True, exist_ok=True)
+    temporal = _ruta_indice.with_suffix(".tmp")
+    temporal.write_text(json.dumps(_indice, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporal, _ruta_indice)  # el panel nunca lee un archivo a medias
 
 
 def orden(cli, modelo, mensaje, imagenes, auto):
