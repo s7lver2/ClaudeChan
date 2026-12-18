@@ -1,0 +1,11 @@
+{
+  "name": "claudechan",
+  "owner": { "name": "s7lver2" },
+  "plugins": [
+    {
+      "name": "subagentes-en-vivo",
+      "source": "./plugins/subagentes-en-vivo",
+      "description": "Panel en directo de los subagentes externos (Hermes / OpenCode)"
+    }
+  ]
+}

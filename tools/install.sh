@@ -72,6 +72,18 @@ PY
 claude mcp add workflow -- "$PY" "$DEST_W/server.py" 2>/dev/null \
   || echo "MCP 'workflow' ya registrado (o CLI 'claude' no disponible aqui)"
 
+# Mod de Desktop (panel de subagentes). Solo si no esta ya instalado; es de usuario, no de proyecto.
+if command -v claude >/dev/null 2>&1; then
+  if claude plugin list 2>/dev/null | grep -q "subagentes-en-vivo@claudechan"; then
+    echo "subagentes-en-vivo ya instalado"
+  else
+    claude plugin marketplace add s7lver2/ClaudeChan >/dev/null 2>&1 || true
+    claude plugin install subagentes-en-vivo@claudechan >/dev/null 2>&1 \
+      && echo "subagentes-en-vivo instalado (reinicia Claude Desktop para ver el panel)" \
+      || echo "aviso: instala el mod a mano: claude plugin marketplace add s7lver2/ClaudeChan && claude plugin install subagentes-en-vivo@claudechan"
+  fi
+fi
+
 echo "listo — workflow instalado en este proyecto"
 echo "IMPORTANTE: el MCP 'workflow' solo carga al arrancar el proceso — reinicia"
 echo "esta sesion de Claude Code antes de seguir. Tras reiniciar, corre /study"

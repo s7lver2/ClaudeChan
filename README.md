@@ -67,7 +67,7 @@ MCP tool descriptions themselves (see [Components](#components) below).
 | `.claude/skills/ponytail/` | Embedded, MIT. The YAGNI-first ladder for any code task. |
 | `.claude/skills/impeccable/` | Embedded, Apache 2.0. Full anti-slop design skill with its own commands. |
 | `.claude/skills/subagentes-externos/` | Delegates work to external subagents (Hermes / OpenCode: MiniMax, Nemotron, Solar…) and reviews mockups frame by frame. Asks Claude-vs-external before any subagent. Needs `pip install playwright pillow`. |
-| `plugins/subagentes-en-vivo/` | Claude Desktop mod: live side panel (`/subagentes`) streaming what each external subagent writes, read from `.subagentes/vivo.json` (written by `lanzar.py`). Install it manually in Desktop; `install.sh` doesn't handle it. |
+| `plugins/subagentes-en-vivo/` | Claude Desktop mod: live side panel (`/subagentes`) streaming what each external subagent writes, read from `.subagentes/vivo.json` (written by `lanzar.py`). `install.sh` installs it (user scope) if missing, via the repo's own marketplace; restart Desktop afterwards. |
 | `server.py` | The MCP: `tree`, `read`, `grep`, `patch`, `write`, `run` — all capped and batch-first. |
 | `hooks/session-start.sh` | Fires `PROJECT-CONVENTIONS.md` into context automatically. |
 | `.claude/commands/study.md` | Manual `/study` re-read. |
