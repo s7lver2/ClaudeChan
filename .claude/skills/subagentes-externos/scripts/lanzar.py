@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Lanza subagentes externos con hermes u opencode (máximo 4 a la vez).
+
+  python lanzar.py lote tareas.json [--simular]
+  python lanzar.py vision --cli opencode --modelo nemotron
+
+tareas.json (rutas relativas al propio archivo):
+  {"tareas": [{
+     "id": "hero", "cli": "opencode", "modelo": "minimax",
+     "cwd": "../wt-hero", "prompt": "prompts/hero.md",
+     "material": ["capturas/mockup"],
+     "adjuntar": ["mockup/hojas/hoja_001.png"],
+     "timeout_min": 30, "auto_aprobar": false
+  }]}
+
+Cada tarea recibe en <cwd>/.subagentes/<id>/ su prompt y su material. En el prompt,
+{CARPETA} y {HERRAMIENTAS} se sustituyen por las rutas relativas correspondientes.
+"""
+import argparse
+import json
+import os
+import pathlib
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+AQUI = pathlib.Path(__file__).resolve().parent
+MODELOS = json.loads((AQUI / "modelos.json").read_text(encoding="utf-8"))
+MAX_EXTERNOS = 4
+
+# Índice que lee el panel "subagentes-en-vivo" (un mod de Claude Desktop): se escribe
+# en .subagentes/vivo.json del directorio desde el que se ejecuta este script, que debe
+# ser la raíz del proyecto de la sesión. Sin el mod no estorba: son 2 KB.
+_candado = threading.Lock()
+_indice = {"lote": 0, "tareas": []}
+_ruta_indice = None
+
+
+def indice_iniciar(tareas):
+    global _ruta_indice
+    _ruta_indice = pathlib.Path.cwd() / ".subagentes" / "vivo.json"
+    _indice["lote"] = int(time.time() * 1000)
+    _indice["tareas"] = [{"id": t["id"], "modelo": t["modelo"], "cli": t["cli"], "estado": "EN_COLA",
+                          "inicio_ms": 0, "fin_ms": None, "log": ""} for t in tareas]
+    indice_guardar()
+
+
+def indice_actualizar(id_, **campos):
+    if _ruta_indice is None:
+        return
+    with _candado:
+        for fila in _indice["tareas"]:
+            if fila["id"] == id_:
+                fila.update(campos)
+    indice_guardar()
+
+
+def indice_guardar():
+    with _candado:
+        _ruta_indice.parent.mkdir(parents=True, exist_ok=True)
+        temporal = _ruta_indice.with_suffix(".tmp")
+        temporal.write_text(json.dumps(_indice, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporal, _ruta_indice)  # el panel nunca lee un archivo a medias
+
+
+def orden(cli, modelo, mensaje, imagenes, auto):
+    conf = MODELOS[modelo][cli]
+    ejecutable = shutil.which(cli) or cli
+    if cli == "hermes":
+        # Sin -Q: con él Hermes oculta las llamadas a herramientas y en el panel en vivo
+        # solo se vería la respuesta final. Fuera de un terminal ya responde y sale solo.
+        o = [ejecutable, "chat", "--provider", conf["provider"], "-m", conf["model"], "-q", mensaje]
+        if imagenes:
+            o += ["--image", str(imagenes[0])]  # hermes admite una; el resto las abre el agente
+        if auto:
+            o.append("--yolo")
+    else:
+        # El mensaje va antes de --file para que no se interprete como otro archivo.
+        o = [ejecutable, "run", mensaje, "--model", conf["model"]]
+        for imagen in imagenes:
+            o += ["--file", str(imagen)]
+        if auto:
+            o.append("--auto")
+    return o
+
+
+def correr(o, cwd, registro, minutos):
+    # Sin colores y sin búfer, para que lo que escribe el agente llegue al log (y al panel) al momento.
+    entorno = {**os.environ, "NO_COLOR": "1", "PYTHONUNBUFFERED": "1", "FORCE_COLOR": "0"}
+    with open(registro, "w", encoding="utf-8", errors="replace") as log:
+        p = subprocess.Popen(o, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                             env=entorno, start_new_session=os.name != "nt")
+        try:
+            return p.wait(timeout=minutos * 60)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+            else:
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            return "timeout"
+
+
+def preparar(tarea, base):
+    cwd = (base / tarea["cwd"]).resolve()
+    raiz = cwd / ".subagentes"
+    carpeta = raiz / tarea["id"]
+    shutil.rmtree(carpeta, ignore_errors=True)
+    (carpeta / "material").mkdir(parents=True)
+    (raiz / ".gitignore").write_text("*\n", encoding="utf-8")
+    herramientas = raiz / "herramientas"
+    herramientas.mkdir(exist_ok=True)
+    for script in ("capturar.py", "comparar.py"):
+        shutil.copy2(AQUI / script, herramientas / script)
+    for origen in tarea.get("material", []):
+        origen = (base / origen).resolve()
+        destino = carpeta / "material" / origen.name
+        if origen.is_dir():
+            shutil.copytree(origen, destino)
+        else:
+            shutil.copy2(origen, destino)
+    relativa = f".subagentes/{tarea['id']}"
+    texto = (base / tarea["prompt"]).read_text(encoding="utf-8")
+    texto = texto.replace("{CARPETA}", relativa).replace("{HERRAMIENTAS}", ".subagentes/herramientas")
+    (carpeta / "prompt.md").write_text(texto, encoding="utf-8")
+    imagenes = [carpeta / "material" / a for a in tarea.get("adjuntar", [])]
+    for imagen in imagenes:
+        if not imagen.is_file():
+            raise FileNotFoundError(f"adjunto no encontrado: {imagen}")
+    return cwd, carpeta, imagenes
+
+
+def validar(tareas, base, simular):
+    errores, ids, cwds = [], set(), []
+    for t in tareas:
+        falta = [k for k in ("id", "cli", "modelo", "cwd", "prompt") if k not in t]
+        if falta:
+            errores.append(f"{t.get('id', '?')}: faltan campos {falta}")
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", t["id"]) or t["id"] in ids or t["id"] == "herramientas":
+            errores.append(f"{t['id']}: id inválido o repetido")
+        ids.add(t["id"])
+        if t["cli"] not in ("hermes", "opencode"):
+            errores.append(f"{t['id']}: cli debe ser hermes u opencode")
+        elif t["modelo"] not in MODELOS or t["cli"] not in MODELOS[t["modelo"]]:
+            errores.append(f"{t['id']}: el modelo {t['modelo']!r} no está disponible en {t['cli']}")
+        elif not simular and not shutil.which(t["cli"]):
+            errores.append(f"{t['id']}: {t['cli']} no está en el PATH")
+        if not (base / t["cwd"]).is_dir():
+            errores.append(f"{t['id']}: no existe el cwd {t['cwd']}")
+        else:
+            cwds.append((base / t["cwd"]).resolve())
+        for ruta in [t["prompt"], *t.get("material", [])]:
+            if not (base / ruta).exists():
+                errores.append(f"{t['id']}: no existe {ruta}")
+    if errores:
+        sys.exit("Lote no lanzado:\n  " + "\n  ".join(errores))
+    if len(cwds) != len(set(cwds)):
+        print("AVISO: varias tareas comparten cwd; deben tocar archivos distintos.")
+
+
+def ejecutar_tarea(t, base, simular):
+    cwd, carpeta, imagenes = preparar(t, base)
+    rel = f".subagentes/{t['id']}"
+    mensaje = (f"Lee el archivo {rel}/prompt.md y cumple sus instrucciones al pie de la letra. "
+               f"Al terminar escribe tu informe en {rel}/informe.md.")
+    o = orden(t["cli"], t["modelo"], mensaje, imagenes, t.get("auto_aprobar", False))
+    if simular:
+        return {"id": t["id"], "estado": "SIMULADO", "orden": o}
+    minutos = t.get("timeout_min", 90 if MODELOS[t["modelo"]]["lento"] else 30)
+    indice_actualizar(t["id"], estado="EN_CURSO", inicio_ms=int(time.time() * 1000),
+                      log=str(carpeta / "salida.log"))
+    (carpeta / "salida.log").touch()
+    codigo = correr(o, cwd, carpeta / "salida.log", minutos)
+    informe = carpeta / "informe.md"
+    estado = "SIN_INFORME"
+    if codigo == "timeout":
+        estado = "TIMEOUT"
+    elif codigo != 0:
+        estado = f"ERROR_{codigo}"
+    elif informe.is_file():
+        m = re.findall(r"ESTADO:\W*(DONE_WITH_CONCERNS|DONE|NEEDS_CONTEXT|BLOCKED)",
+                       informe.read_text(encoding="utf-8", errors="replace"))
+        estado = m[-1] if m else "SIN_ESTADO"
+    indice_actualizar(t["id"], estado=estado, fin_ms=int(time.time() * 1000))
+    return {"id": t["id"], "modelo": t["modelo"], "cli": t["cli"], "estado": estado,
+            "informe": str(informe), "log": str(carpeta / "salida.log")}
+
+
+def lote(args):
+    archivo = pathlib.Path(args.archivo).resolve()
+    tareas = json.loads(archivo.read_text(encoding="utf-8"))["tareas"]
+    validar(tareas, archivo.parent, args.simular)
+    for t in tareas:
+        if MODELOS[t["modelo"]]["lento"]:
+            print(f"AVISO: {t['id']} usa {MODELOS[t['modelo']]['nombre']}, extremadamente lento.")
+    print(f"{len(tareas)} tareas, máximo {MAX_EXTERNOS} en paralelo.", flush=True)
+    if not args.simular:
+        indice_iniciar(tareas)
+    resultados = []
+    with ThreadPoolExecutor(MAX_EXTERNOS) as grupo:
+        futuros = {grupo.submit(ejecutar_tarea, t, archivo.parent, args.simular): t["id"] for t in tareas}
+        for f in as_completed(futuros):
+            try:
+                r = f.result()
+            except Exception as e:  # una tarea rota no debe tumbar las demás
+                r = {"id": futuros[f], "estado": "ERROR_LANZADOR", "detalle": str(e)}
+                indice_actualizar(r["id"], estado="ERROR_LANZADOR", fin_ms=int(time.time() * 1000))
+            resultados.append(r)
+            print(json.dumps(r, ensure_ascii=False), flush=True)
+    if not args.simular:
+        archivo.with_suffix(".resultados.json").write_text(
+            json.dumps(resultados, ensure_ascii=False, indent=1), encoding="utf-8")
+    sys.exit(0 if all(r["estado"] in ("DONE", "DONE_WITH_CONCERNS", "SIMULADO") for r in resultados) else 1)
+
+
+def vision(args):
+    """Comprueba que el modelo ve imágenes de verdad y no las ignora en silencio."""
+    from PIL import Image, ImageDraw
+
+    if args.cli not in MODELOS.get(args.modelo, {}):
+        sys.exit(f"{args.modelo!r} no está disponible en {args.cli}")
+    codigo = "".join(random.choice("23456789") for _ in range(6))
+    with tempfile.TemporaryDirectory() as d:
+        im = Image.new("RGB", (120, 40), "white")
+        ImageDraw.Draw(im).text((40, 14), codigo, fill="black")
+        ruta = pathlib.Path(d) / "prueba.png"
+        im.resize((960, 320), Image.NEAREST).save(ruta)
+        mensaje = "Mira la imagen adjunta (prueba.png) y responde solo con el número que aparece en ella."
+        registro = pathlib.Path(d) / "log.txt"
+        estado = correr(orden(args.cli, args.modelo, mensaje, [ruta], False), d, registro,
+                        15 if MODELOS[args.modelo]["lento"] else 4)
+        salida = registro.read_text(encoding="utf-8", errors="replace")
+    visto = codigo in re.sub(r"\s", "", salida)
+    print(f"{'VE' if visto else 'NO VE'} imágenes: {args.modelo} en {args.cli} (código {codigo}, fin: {estado})")
+    if not visto:
+        print(salida[-1500:])
+    sys.exit(0 if visto else 1)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("lote")
+    a.add_argument("archivo")
+    a.add_argument("--simular", action="store_true", help="prepara todo y muestra las órdenes sin lanzar")
+    a.set_defaults(f=lote)
+    b = sub.add_parser("vision")
+    b.add_argument("--cli", required=True, choices=["hermes", "opencode"])
+    b.add_argument("--modelo", required=True, choices=list(MODELOS))
+    b.set_defaults(f=vision)
+    args = ap.parse_args()
+    args.f(args)
+
+
+if __name__ == "__main__":
+    main()

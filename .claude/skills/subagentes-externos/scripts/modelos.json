@@ -1,0 +1,31 @@
+{
+  "minimax": {
+    "nombre": "MiniMax M4 (Minimax.io)",
+    "lento": false,
+    "hermes": { "provider": "minimax", "model": "MiniMax-M4" },
+    "opencode": { "model": "minimax/MiniMax-M4" }
+  },
+  "nemotron": {
+    "nombre": "Nemotron 3.5 Super VL 120B (NVIDIA NIM)",
+    "lento": false,
+    "hermes": { "provider": "nvidia", "model": "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+    "opencode": { "model": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b" }
+  },
+  "solar": {
+    "nombre": "Solar Mini 4.5 gratis (Nous Portal, solo Hermes)",
+    "lento": false,
+    "hermes": { "provider": "nous", "model": "upstage/solar-mini-4-5:free" }
+  },
+  "kimi": {
+    "nombre": "Kimi K3.1 Pro (NVIDIA NIM)",
+    "lento": true,
+    "hermes": { "provider": "nvidia", "model": "moonshotai/kimi-k3.1-pro" },
+    "opencode": { "model": "nvidia/moonshotai/kimi-k3.1-pro" }
+  },
+  "glm": {
+    "nombre": "GLM 5.3 Flash (NVIDIA NIM)",
+    "lento": true,
+    "hermes": { "provider": "nvidia", "model": "z-ai/glm-5.3-flash" },
+    "opencode": { "model": "nvidia/z-ai/glm-5.3-flash" }
+  }
+}

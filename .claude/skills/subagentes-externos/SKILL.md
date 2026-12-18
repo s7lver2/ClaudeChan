@@ -1,0 +1,137 @@
+---
+name: subagentes-externos
+description: Cómo delegar trabajo en subagentes externos con los CLI de Hermes y OpenCode (MiniMax, Nemotron, Solar, Kimi, GLM) y cómo revisar mockups frame a frame. Úsala SIEMPRE antes de lanzar cualquier subagente, también cuando otra skill lo pida (superpowers subagent-driven-development, dispatching-parallel-agents, executing-plans), cuando se hable de delegar o paralelizar trabajo, o cuando se mencionen hermes, opencode o implementar un mockup con agentes.
+---
+
+# Subagentes externos
+
+Esta skill cambia **quién ejecuta** a los subagentes, no el flujo de trabajo. Si estás siguiendo otra skill (por ejemplo `subagent-driven-development`), mantén sus fases (implementar, revisar, corregir) y sustituye solo el despacho.
+
+## 1. Preguntar siempre antes de empezar
+
+Antes del primer subagente de un desarrollo, pregunta (con la herramienta de preguntas si la hay):
+
+> ¿Seguimos con subagentes de Claude o con subagentes externos (Hermes / OpenCode)?
+
+No lo decidas por tu cuenta ni reutilices la respuesta de un desarrollo anterior: cuesta dinero y tiempo distintos según la opción. La respuesta vale para todas las tareas y rondas de corrección de ese mismo plan.
+
+- **Claude:** usa el flujo normal de la skill que estés siguiendo.
+- **Externos:** haz la segunda pregunta y sigue el resto de este documento.
+
+### Segunda pregunta: con qué modelo
+
+Si elige externos, pregunta también con cuál o cuáles quiere ejecutar, con selección múltiple y las opciones de la tabla de la sección 3: MiniMax M4, Nemotron 3.5 Super VL, Solar Mini 4.5 y, como reserva lenta, Kimi / GLM. Pon primero el que recomiendes para esta tarea y di en una línea por qué (por ejemplo, que el trabajo es visual y Nemotron o MiniMax ven imágenes).
+
+- El modelo lo elige el usuario, no tú. Si marca varios, repártelos entre las tareas y dile cómo has hecho el reparto antes de lanzar.
+- El CLI lo decides tú: el que soporte el modelo. Si lo soportan los dos, usa `opencode`, que adjunta varias imágenes (Hermes solo una). Solar solo va por Hermes.
+- No cambies de modelo a mitad de plan por tu cuenta, ni siquiera para reintentar una tarea fallida. Si crees que otro modelo lo haría mejor, propónlo y espera.
+- Esta pregunta se repite en cada desarrollo nuevo, igual que la primera.
+
+## 2. Límites de concurrencia
+
+- Máximo **2 subagentes de Claude** a la vez.
+- Máximo **4 subagentes externos** a la vez.
+
+`lanzar.py` limita a 4 dentro de un lote; no lances un segundo lote mientras otro siga corriendo. Si hay más tareas, van en la misma lista y esperan turno.
+
+## 3. Modelos
+
+| Alias | Modelo | Dónde | Hermes | OpenCode | Úsalo para |
+|---|---|---|---|---|---|
+| `minimax` | MiniMax M4 | Minimax.io | sí | sí | Opción por defecto: implementar mockups |
+| `nemotron` | Nemotron 3.5 Super VL 120B | NVIDIA NIM | sí | sí | Análisis visual, revisión, segundo implementador |
+| `solar` | Solar Mini 4.5 (`:free`) | Nous | sí | no | Tareas sin imágenes, salvo que pase la prueba de visión |
+| `kimi` | Kimi K3.1 Pro | NVIDIA NIM | sí | sí | Reserva, extremadamente lento |
+| `glm` | GLM 5.3 Flash | NVIDIA NIM | sí | sí | Reserva, extremadamente lento |
+
+`kimi` y `glm` solo si el usuario los elige o si los rápidos han fallado dos veces la misma tarea; en ese segundo caso pregunta antes de pasar a ellos y avisa de que pueden tardar muchísimo.
+
+Los IDs están en `scripts/modelos.json`. Si un CLI rechaza uno, compruébalo con `hermes model` u `opencode models` y corrige el JSON. El de Solar es el que más cambia: el portal de Nous retira modelos gratuitos con frecuencia, y el ID puede escribirse `solar-mini-4-5` o `solar-mini-4.5`.
+
+**Prueba de visión.** La primera vez que uses un modelo con imágenes en una máquina, ejecuta:
+
+```bash
+python <skill>/scripts/lanzar.py vision --cli opencode --modelo nemotron
+```
+
+Un modelo mal configurado puede ignorar la imagen en silencio y describir un mockup inventado. Si dice `NO VE`, no le des trabajo visual.
+
+## 4. Flujo de trabajo
+
+1. **Capturar el mockup** (detalles en la sección 5) y mirar las hojas tú mismo. Los modelos de `tareas.json` son los que el usuario eligió en la sección 1.
+2. **Aislar:** un `git worktree` por tarea que vaya en paralelo. Sin git o con archivos compartidos, ejecuta en serie.
+3. **Redactar un prompt por tarea.** Lee `references/prompts.md` antes de escribir el primero: tiene el método y las plantillas.
+4. **Escribir `tareas.json` y lanzar:**
+
+```json
+{"tareas": [
+  {"id": "hero", "cli": "opencode", "modelo": "minimax", "cwd": "../wt-hero",
+   "prompt": "prompts/hero.md", "material": ["capturas/hero"],
+   "adjuntar": ["hero/hojas/hoja_001.png"]}
+]}
+```
+
+```bash
+python <skill>/scripts/lanzar.py lote tareas.json --simular   # comprobar
+python <skill>/scripts/lanzar.py lote tareas.json             # lanzar
+```
+
+Ejecútalo en segundo plano: un lote tarda más que el límite de una orden de terminal. `adjuntar` es relativo a `material/`; Hermes solo recibe la primera imagen y el agente abre el resto con sus herramientas.
+
+5. **Tratar el resultado** de cada tarea:
+
+| Estado | Qué hacer |
+|---|---|
+| `DONE` | Verificar (paso 6) |
+| `DONE_WITH_CONCERNS` | Leer las dudas y resolverlas antes de integrar |
+| `NEEDS_CONTEXT` | Añadir lo que falta al prompt y relanzar |
+| `BLOCKED` | Cambiar algo: más contexto, tarea más pequeña u otro modelo |
+| `TIMEOUT`, `ERROR_n`, `SIN_INFORME` | Leer `salida.log`. Suele ser ID de modelo, clave, permiso denegado o límite de peticiones (429: reparte entre NIM y MiniMax) |
+
+Relanzar borra la carpeta de la tarea; copia antes lo que quieras conservar.
+
+6. **Verificar tú.** Un `DONE` es una afirmación, no una prueba. Mira el diff de código, ejecuta `capturar.py` y `comparar.py` y abre las imágenes. Después manda la revisión a otro modelo si la tarea lo merece.
+7. **Integrar:** junta los worktrees y haz un solo commit por característica terminada.
+
+### Permisos
+
+En modo no interactivo los CLI deniegan lo que requeriría confirmación. `"auto_aprobar": true` activa `--yolo` (Hermes) o `--auto` (OpenCode), que ejecutan órdenes sin preguntar. Un worktree no es un sandbox, así que pide permiso al usuario antes de activarlo.
+
+### Ver el progreso en vivo
+
+Lo que escribe cada subagente va a `<cwd de la tarea>/.subagentes/<id>/salida.log` mientras trabaja, y `lanzar.py` mantiene un índice en `.subagentes/vivo.json` del directorio desde el que lo ejecutas. Lánzalo siempre desde la raíz del proyecto de la sesión, porque ahí es donde el panel busca el índice.
+
+- **Con el mod `subagentes-en-vivo`** (Claude Desktop): el panel "Subagentes" se abre solo al lanzar un lote. Muestra el estado, el modelo, el tiempo y las últimas líneas de cada agente, con botones para ver uno entero. `/subagentes` lo reabre. Avisa con un toast cuando termina cada tarea.
+- **Sin el mod:** `tail -f .subagentes/<id>/salida.log` (o `Get-Content -Wait` en PowerShell).
+
+Hermes se lanza sin `-Q` para que el log incluya sus llamadas a herramientas; con `-Q` solo se vería la respuesta final.
+
+## 5. Revisar mockups frame a frame
+
+`scripts/capturar.py` acepta HTML, URL o vídeo. Congela el tiempo y avanza frame a frame, así que dos capturas del mismo origen son comparables.
+
+```bash
+# Carga y animaciones de entrada
+python <skill>/scripts/capturar.py mockup.html --salida capturas/hero --fps 30
+
+# Detalle de un componente con hover y click, a doble resolución
+python <skill>/scripts/capturar.py mockup.html --salida capturas/card --selector ".card" --escala 2 --fps 60 --acciones acciones.json
+
+# Vídeo de referencia, todos sus frames
+python <skill>/scripts/capturar.py ref.mp4 --salida capturas/ref --fps 0
+
+# Mockup frente a implementación
+python <skill>/scripts/comparar.py capturas/hero capturas/impl --salida capturas/diff
+```
+
+Para no perderse detalles:
+
+- Repite por cada viewport que importe (`--viewport 390x844` para móvil).
+- Los estados de interacción solo aparecen si los provocas con `--acciones` (formato en la cabecera del script).
+- El contenido bajo el pliegue necesita acciones `scroll`; `pagina.png` sirve de mapa.
+- Animaciones en bucle o por JavaScript: fija `--duracion`, la deducción automática puede quedarse corta.
+- Captura mockup e implementación con idénticos parámetros.
+
+Límites: el control del tiempo cubre CSS, Web Animations, `requestAnimationFrame` y timers. Un `<video>`, un GIF incrustado o un iframe de otro origen siguen su propio reloj; captura esos aparte.
+
+Requisitos: Python 3, `pip install playwright pillow`, `playwright install chromium`, y `ffmpeg` para vídeo. Los subagentes necesitan lo mismo porque ejecutan estos scripts.
