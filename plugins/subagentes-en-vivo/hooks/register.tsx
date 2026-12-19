@@ -31,6 +31,8 @@ const foco = atom({ plugin: 'subagentes-en-vivo', key: 'foco' } as const, '')
 const abiertos = atom({ plugin: 'subagentes-en-vivo', key: 'abiertos' } as const, [] as string[])
 // Pestañas que el usuario ha cerrado, como "id:inicio_ms" (si se relanza, reaparece). Sobrevive entre sesiones.
 const cerrados = atom({ plugin: 'subagentes-en-vivo', key: 'cerrados' } as const, [] as string[])
+// Gasto en euros: de esta sesión de Claude y de todo el proyecto (guardado en disco, sobrevive a reinicios).
+const gasto = atom({ plugin: 'subagentes-en-vivo', key: 'gasto' } as const, { sesion: 0, proyecto: 0 })
 const historial = atom({ plugin: 'subagentes-en-vivo', key: 'historial' } as const, [] as Registro[])
 const razon = atom({ plugin: 'subagentes-en-vivo', key: 'razon' } as const, true)
 const reloj = atom({ plugin: 'subagentes-en-vivo', key: 'reloj' } as const, {
@@ -105,8 +107,17 @@ export const register: Register = on => {
   let ultimoRefresco = 0
   // Tras pulsar un botón la animación calla unos fotogramas: así el redibujado del clic no hace cola con el del giro.
   let silencio = 0
+  // Libro de gasto del proyecto: "id:inicio_ms" -> euros (monótono). Se guarda en $.store bajo la raíz del proyecto.
+  let raiz = ''
+  let inicioSesion = 0
+  let libro: Record<string, number> | null = null
+  let libroSucio = false
+  let ultimoGuardado = 0
+  const baseSesion = new Map<string, number>()
 
   on('session.start', async ($, e, next) => {
+    raiz = await $.session.root()
+    inicioSesion = await $.clock.now()
     await $.command.register({
       name: 'subagentes',
       description: 'Muestra en directo la conversación de los subagentes externos',
@@ -195,6 +206,40 @@ export const register: Register = on => {
           salida: hit.p.salida,
           imagenes: hit.p.imagenes,
         })
+      }
+
+      // Gasto: lo de esta sesión (descontando lo que ya llevaba una tarea en curso al arrancar) y el del proyecto.
+      if (libro === null) {
+        try {
+          const g = await $.store.get(`gasto:${raiz}`)
+          libro = typeof g === 'string' ? (JSON.parse(g) as Record<string, number>) : {}
+        } catch {
+          libro = {}
+        }
+      }
+      let sesionEur = 0
+      for (const t of nuevas) {
+        if (t.inicio_ms === 0) continue
+        const k = `${t.id}:${t.inicio_ms}`
+        const eur = costeEur(t)
+        if (!baseSesion.has(k)) baseSesion.set(k, t.inicio_ms < inicioSesion ? eur : 0)
+        sesionEur += eur - (baseSesion.get(k) ?? 0)
+        if (eur > (libro[k] ?? 0) + 1e-6) {
+          libro[k] = eur
+          libroSucio = true
+        }
+      }
+      const claves = Object.keys(libro)
+      if (claves.length > 500) for (const k of claves.slice(0, claves.length - 500)) delete libro[k]
+      if (libroSucio && (ahoraSondeo - ultimoGuardado > 5000 || !nuevas.some(t => t.estado === 'EN_CURSO'))) {
+        libroSucio = false
+        ultimoGuardado = ahoraSondeo
+        await $.store.set(`gasto:${raiz}`, JSON.stringify(libro))
+      }
+      const proyectoEur = Object.values(libro).reduce((n, v) => n + v, 0)
+      const prevGasto = await read($, gasto)
+      if (Math.abs(prevGasto.sesion - sesionEur) > 1e-6 || Math.abs(prevGasto.proyecto - proyectoEur) > 1e-6) {
+        await update($, gasto, () => ({ sesion: sesionEur, proyecto: proyectoEur }))
       }
 
       const firma = JSON.stringify(nuevas)
@@ -290,6 +335,7 @@ export const register: Register = on => {
     const verRazon = await read($, razon)
     const { frame, ahora: ahoraReloj } = await read($, reloj)
     const cuota = await read($, plan)
+    const dinero = await read($, gasto)
     const registros = await read($, historial)
     const ahora = ahoraReloj || (await $.clock.now())
 
@@ -392,7 +438,7 @@ export const register: Register = on => {
         </Box>
         <Text mono dimColor>
           {vivos} en curso · {hechos} hechos · {fallos} fallidos · {fmtTok(totalTok, !hayEstimado)} tokens ·{' '}
-          {fmtEur(totalEur)}
+          sesión {fmtEur(dinero.sesion)} · proyecto {fmtEur(dinero.proyecto)}
         </Text>
       </Box>
     )
@@ -625,7 +671,9 @@ export const register: Register = on => {
             {kv('Más largo', tiempo(segundos(durMax, ahora)), durMax.id)}
             {imagenes > 0 ? kv('Imágenes', String(imagenes)) : null}
             {atascados.length > 0 ? kv('Atascados', String(atascados.length), atascados.map(x => x.id).join(', ')) : null}
-            {kv('Coste', fmtEur(totalEur), comparar(totalEur))}
+            {kv('Coste (visibles)', fmtEur(totalEur), comparar(totalEur))}
+            {kv('Coste sesión', fmtEur(dinero.sesion), comparar(dinero.sesion))}
+            {kv('Coste proyecto', fmtEur(dinero.proyecto), comparar(dinero.proyecto))}
           </Box>
           {lineaTiempo}
           {ranking}
