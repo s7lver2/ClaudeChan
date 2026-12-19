@@ -128,8 +128,21 @@ export function parsear(log: string): Parseado {
       if (i >= 0) ev = sinId.splice(i, 1)[0]
     }
     if (!ev) {
-      abrirTool(id, n, '')
+      abrirTool(id, n, '…') // el comando quedó fuera de la ventana del log
       ev = eventos[eventos.length - 1] as Extract<Evento, { k: 'tool' }>
+    }
+    // Hermes entrega la herramienta de terminal como {"output": "...", "exit_code": n}: se muestra la salida, no el JSON.
+    if (salida.startsWith('{')) {
+      try {
+        const j = JSON.parse(salida) as Record<string, unknown>
+        if (typeof j.output === 'string') {
+          const code = Number(j.exit_code)
+          salida = j.output + (Number.isFinite(code) && code !== 0 ? `\n(código de salida ${code})` : '')
+          if (Number.isFinite(code) && code !== 0) error = true
+        }
+      } catch {
+        // no era JSON: se deja tal cual
+      }
     }
     ev.o = recortar(salida)
     ev.e = error

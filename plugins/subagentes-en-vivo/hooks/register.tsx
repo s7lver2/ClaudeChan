@@ -785,11 +785,13 @@ export const register: Register = on => {
 
       if (v.k === 'razon') {
         const lineas = v.t.replace(/\s+$/, '').split('\n')
-        const abiertaRazon = verRazon || todos || desplegados.includes(clave)
+        // Con el razonamiento abierto por defecto, la cabecera lo pliega (marca "-clave"); si no, lo abre ("clave").
+        const porDefecto = verRazon || todos
+        const abiertaRazon = porDefecto ? !desplegados.includes(`-${clave}`) : desplegados.includes(clave)
         const cab = `∴ Pensamiento · ${lineas.length} ${lineas.length === 1 ? 'línea' : 'líneas'}${abiertaRazon ? ' ▾' : ' ▸ ver'}`
         return (
           <Box flexDirection="column">
-            <Button key={`z-${kb}`} label={cab} onPress={() => alternar(clave)} />
+            <Button key={`z-${kb}`} label={cab} onPress={() => alternar(porDefecto ? `-${clave}` : clave)} />
             {abiertaRazon ? lineas.map(l => fila('  ┃ ', l, { dim: true, italic: true })) : null}
           </Box>
         )
@@ -798,13 +800,15 @@ export const register: Register = on => {
       // herramienta: cabecera, y debajo lo que devolvió
       const abierto = todos || desplegados.includes(clave)
       const lineas = v.o === '' ? [] : v.o.replace(/\s+$/, '').split('\n')
-      const mostrar = abierto ? lineas.slice(0, LINEAS_EXPANDIDO) : lineas.slice(0, LINEAS_COLAPSADO)
+      // La flecha de la cabecera oculta del todo el resultado; «ver todo» lo amplía. Son dos marcas distintas.
+      const oculto = desplegados.includes(`-${clave}`)
+      const mostrar = oculto ? [] : abierto ? lineas.slice(0, LINEAS_EXPANDIDO) : lineas.slice(0, LINEAS_COLAPSADO)
       const resto = lineas.length - mostrar.length
       const puntoColor = v.e ? 'error' : v.fin ? 'success' : 'claude'
       const punto = v.fin || frame % 12 < 6 ? '●' : '○'
       const imgs = (v.o.match(IMAGEN) ?? []).slice(0, 3)
       const dl = v.d ?? []
-      const dmostrar = abierto ? dl.slice(0, LINEAS_EXPANDIDO) : dl.slice(0, 6)
+      const dmostrar = oculto ? [] : abierto ? dl.slice(0, LINEAS_EXPANDIDO) : dl.slice(0, 6)
       const dmas = dl.length - dmostrar.length
       const anadidas = dl.filter(l => l.startsWith('+')).length
       const quitadas = dl.filter(l => l.startsWith('-')).length
@@ -830,10 +834,10 @@ export const register: Register = on => {
               </Text>
             ) : null}
             {lineas.length > 0 || dl.length > 0 || v.a.length > 70 ? (
-              <Button key={`r-${kb}`} label={abierto ? ' ▾' : ' ▸'} onPress={() => alternar(clave)} />
+              <Button key={`r-${kb}`} label={oculto ? ' ▸' : ' ▾'} onPress={() => alternar(`-${clave}`)} />
             ) : null}
           </Box>
-          {abierto && v.a.length > 70 ? fila('  $ ', v.a, { dim: true }) : null}
+          {!oculto && abierto && v.a.length > 70 ? fila('  $ ', v.a, { dim: true }) : null}
           {dl.length > 0 ? (
             <Box flexDirection="column">
               <Text mono dimColor>
@@ -857,6 +861,11 @@ export const register: Register = on => {
                 </Text>
               ) : null}
             </Box>
+          ) : oculto ? (
+            <Text mono dimColor>
+              {'  ⎿ '}
+              {dl.length > 0 ? `${dl.length} líneas de cambios` : `${lineas.length} ${lineas.length === 1 ? 'línea' : 'líneas'}`} · ▸ para mostrar
+            </Text>
           ) : !v.fin ? (
             <Text mono dimColor>
               {'  ⎿ '}ejecutando…
