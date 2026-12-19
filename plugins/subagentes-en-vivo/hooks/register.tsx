@@ -600,7 +600,7 @@ export const register: Register = on => {
       const kv = (k: string, v: string, sub = '') => (
         <Box>
           <Text mono dimColor>
-            {k.padEnd(13)}
+            {k.padEnd(16)}
           </Text>
           <Text mono>{v}</Text>
           {sub !== '' ? (
@@ -612,69 +612,68 @@ export const register: Register = on => {
         </Box>
       )
 
-      // Gráfico: tokens por agente de todo el proyecto (también los ya cerrados). Barras horizontales ordenadas por
-      // consumo; con tokens reales se apilan entrada (▒) y salida (█), si no es una sola barra estimada.
-      const ANCHO = 28
+      // Gráfico: tokens por agente de todo el proyecto (también los ya cerrados). Una línea por agente con columnas
+      // fijas — estado, nombre, barra, tokens, coste — para que todo quede alineado. La barra mide los tokens totales
+      // frente al mayor consumidor; la pista tenue (░) marca la escala.
+      const ANCHO = 24
       const top = [...todasFichas].sort((x, y) => y.tok - x.tok).slice(0, 10)
       const maxTok = Math.max(1, ...top.map(f => f.tok))
-      const hayReales = top.some(f => f.real && f.ent + f.sal > 0)
-      const porModeloTok = new Map<string, { tok: number; n: number; eur: number }>()
+      const porModeloTok = new Map<string, { tok: number; n: number }>()
       for (const f of todasFichas) {
-        const m = porModeloTok.get(f.modelo) ?? { tok: 0, n: 0, eur: 0 }
-        porModeloTok.set(f.modelo, { tok: m.tok + f.tok, n: m.n + 1, eur: m.eur + f.eur })
+        const m = porModeloTok.get(f.modelo) ?? { tok: 0, n: 0 }
+        porModeloTok.set(f.modelo, { tok: m.tok + f.tok, n: m.n + 1 })
       }
+      const variosModelos = porModeloTok.size > 1
       const grafico =
         top.length > 0 ? (
           <Box flexDirection="column">
-            <Box justifyContent="space-between">
-              <Text mono bold>
-                Tokens por agente · proyecto
-              </Text>
-              {hayReales ? (
-                <Text mono dimColor>
-                  █ salida ▒ entrada
-                </Text>
-              ) : null}
-            </Box>
+            <Text mono bold>
+              Tokens por agente
+            </Text>
+            <Text mono dimColor>
+              ejecuciones del proyecto, de más a menos consumo · ~ = estimado
+            </Text>
             {top.map(f => {
-              const total = Math.max(1, Math.round((f.tok / maxTok) * ANCHO))
-              const apilada = f.real && f.ent + f.sal > 0
-              const sal = apilada ? Math.max(f.sal > 0 ? 1 : 0, Math.round((f.sal / (f.ent + f.sal)) * total)) : total
+              const largo = f.tok > 0 ? Math.max(1, Math.round((f.tok / maxTok) * ANCHO)) : 0
+              const quien = variosModelos ? `${f.id.slice(0, 13)} · ${f.modelo.slice(0, 8)}` : f.id.slice(0, 22)
+              const detalle = f.real && f.ent + f.sal > 0 ? `  ↓${fmtTok(f.ent, true)} ↑${fmtTok(f.sal, true)}` : ''
               return (
                 <Box>
-                  <Text mono dimColor>
-                    {f.id.slice(0, 12).padEnd(13)}
-                    {f.modelo.slice(0, 9).padEnd(10)}
-                  </Text>
                   <Text mono color={color(f.estado)}>
-                    {'█'.repeat(sal)}
+                    {glifo(f.estado, 0)}{' '}
+                  </Text>
+                  <Text mono>{quien.padEnd(23)}</Text>
+                  <Text mono color="claude">
+                    {'█'.repeat(largo)}
                   </Text>
                   <Text mono dimColor>
-                    {'▒'.repeat(Math.max(0, total - sal))}
-                    {' '.repeat(ANCHO - total)}
+                    {'░'.repeat(ANCHO - largo)}
                   </Text>
-                  <Text mono tabular>
+                  <Text mono bold>
                     {' '}
-                    {fmtTok(f.tok, f.real).padStart(7)}
+                    {(f.tok > 0 ? fmtTok(f.tok, f.real) : '—').padStart(7)}
                   </Text>
                   <Text mono dimColor>
-                    {'  '}
-                    {fmtEur(f.eur)}
+                    {' '}
+                    {fmtEur(f.eur).padStart(8)}
+                    {detalle}
                   </Text>
                 </Box>
               )
             })}
             {todasFichas.length > top.length ? (
               <Text mono dimColor>
-                … y {todasFichas.length - top.length} agentes más con menos consumo
+                … y {todasFichas.length - top.length} más con menos consumo
               </Text>
             ) : null}
-            <Text mono dimColor>
-              {[...porModeloTok.entries()]
-                .sort((x, y) => y[1].tok - x[1].tok)
-                .map(([m, v]) => `${m} ${fmtTok(v.tok, true)} (${v.n})`)
-                .join(' · ')}
-            </Text>
+            {variosModelos ? (
+              <Text mono dimColor>
+                {[...porModeloTok.entries()]
+                  .sort((x, y) => y[1].tok - x[1].tok)
+                  .map(([m, v]) => `${m} ${fmtTok(v.tok, true)} en ${v.n}`)
+                  .join(' · ')}
+              </Text>
+            ) : null}
           </Box>
         ) : null
 
@@ -766,7 +765,7 @@ export const register: Register = on => {
             {kv('Más largo', tiempo(segundos(durMax, ahora)), durMax.id)}
             {imagenes > 0 ? kv('Imágenes', String(imagenes)) : null}
             {atascados.length > 0 ? kv('Atascados', String(atascados.length), atascados.map(x => x.id).join(', ')) : null}
-            {kv('Coste (visibles)', fmtEur(totalEur), comparar(totalEur))}
+            {kv('Coste visible', fmtEur(totalEur), comparar(totalEur))}
             {kv('Coste sesión', fmtEur(dinero.sesion), comparar(dinero.sesion))}
             {kv('Coste proyecto', fmtEur(dinero.proyecto), comparar(dinero.proyecto))}
           </Box>

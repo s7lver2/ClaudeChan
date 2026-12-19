@@ -115,6 +115,20 @@ Lo que escribe cada subagente va a `<cwd de la tarea>/.subagentes/<id>/salida.lo
 
 Hermes se lanza con `--format stream-json` y OpenCode con `--format json`: `salida.log` es entonces JSONL (texto, herramientas con su resultado, tokens reales) y el panel lo convierte en conversación. `tail -f` seguirá funcionando, pero verás JSON crudo.
 
+## 4b. Desplegar bien: rápido sin perder calidad
+
+Medido en tres tareas reales de MiniMax con Hermes (31, 46 y 76 min; 96 a 178 turnos del modelo cada una): la mitad del tiempo son herramientas y esperas, no razonamiento. Antes de lanzar un lote:
+
+1. **Apaga el LSP de Hermes.** Tras cada `patch` o `write_file` Hermes comprueba diagnósticos y espera: `patch` tardó una mediana de 13 s en `.rs`/`.tsx` y `write_file` unos 6 s. En `config.yaml` de Hermes (`%LOCALAPPDATA%\hermes\` en Windows, `~/.hermes/` en el resto) añade `lsp:` con `enabled: false`. La calidad no baja: el agente ya compila con `cargo check`, `tsc` o lo que toque. Es config del usuario, no del repo: proponlo, no lo cambies sin avisar.
+2. **No recompiles desde cero en cada worktree.** Cada worktree trae su `target/` vacío y el primer `cargo check --workspace` tarda 2 a 2,5 min por tarea. Exporta un `CARGO_TARGET_DIR` común antes de llamar a `lanzar.py` (se hereda): los builds se turnan por el bloqueo de cargo, pero las dependencias se compilan una vez. Equivalente en otros lenguajes: caché compartida de dependencias.
+3. **En el prompt, ni baseline ni exploración infinita.** Prohíbe «comprueba que compila antes de empezar» (cuesta ese mismo 2 min) y da la lista de ficheros a tocar y las decisiones ya tomadas: los agentes gastaron 8 a 14 min leyendo antes del primer cambio. Que verifique al final, no al principio.
+4. **Todo comando con tope.** Pide `timeout 60 …` o `curl -m 3` y dile qué servicios ya están corriendo (p. ej. «Ollama ya escucha en :11434, no lo arranques»): vimos un `ollama list` colgado 3 min y un `kill` de 7.
+5. **Edita por lotes.** Un `patch` con varios cambios del mismo fichero, o una escritura completa, en vez de muchos parches pequeños: cada llamada cuesta de 5 a 15 s más lo que tarde el modelo en el turno.
+6. **Pruebas de integración solo en el hito.** Arrancar el servicio y repetir curls tras cada edición multiplica los turnos; pide un único script que haga la comprobación entera y se ejecute una vez al terminar.
+7. **Esfuerzo de razonamiento.** `reasoning_effort: medium` deja turnos de más de 30 s que suman la mitad del tiempo de modelo. Para tareas de implementación con especificación cerrada prueba `low` en **una** tarea y compara el informe antes de generalizarlo.
+
+Mide con el panel: el gráfico de tokens y `.subagentes/fichas.json` guardan duración, tokens y coste por ejecución; compara antes y después de cambiar algo.
+
 ## 5. Revisar mockups frame a frame
 
 `scripts/capturar.py` acepta HTML, URL o vídeo. Congela el tiempo y avanza frame a frame, así que dos capturas del mismo origen son comparables.
