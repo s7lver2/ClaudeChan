@@ -388,6 +388,7 @@ def cuota(args):
         previo = _leer()
         _indice.update(previo)
         _indice["plan"] = c
+        _indice.setdefault("lanzar", [sys.executable, str(pathlib.Path(__file__).resolve())])  # el panel se refresca solo
         _guardar()
     print(f"5 h: {c['p5']} · semana: {c['pw']}")
 

@@ -194,7 +194,7 @@ export const register: Register = on => {
       }
       // Fuera de un lote nadie consulta el plan: se pide a lanzar.py cada pocos minutos.
       const edadPlan = indice.plan ? ahoraSondeo - indice.plan.ts : Infinity
-      if (indice.lanzar && edadPlan > 180_000 && ahoraSondeo - ultimoRefresco > 120_000) {
+      if (indice.lanzar && edadPlan > 90_000 && ahoraSondeo - ultimoRefresco > 60_000) {
         ultimoRefresco = ahoraSondeo
         try {
           await $.process.run([indice.lanzar[0]!, indice.lanzar[1]!, 'cuota'])
