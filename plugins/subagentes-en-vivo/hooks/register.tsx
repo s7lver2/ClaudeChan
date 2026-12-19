@@ -10,13 +10,13 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 const INDICE = '.subagentes/vivo.json'
-const EVENTOS_GUARDADOS = 200
+const EVENTOS_GUARDADOS = 100
 const EVENTOS_RECIENTES = 40
 const BYTES_COLA = 262144
-const MS_FOTOGRAMA = 80
+const MS_FOTOGRAMA = 140
 const MAX_PROMPT = 1500
 const LINEAS_COLAPSADO = 12
-const LINEAS_EXPANDIDO = 120
+const LINEAS_EXPANDIDO = 40
 
 // Cambia la etiqueta si cambian los campos de Tarea: rechaza lo que guardó una
 // versión anterior, que sobrevive a una recarga.
@@ -101,6 +101,8 @@ export const register: Register = on => {
   const registradas = new Set<string>()
   let cargado = false
   let ultimoRefresco = 0
+  // Tras pulsar un botón la animación calla unos fotogramas: así el redibujado del clic no hace cola con el del giro.
+  let silencio = 0
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -253,6 +255,10 @@ export const register: Register = on => {
     // Animación: solo redibuja mientras haya alguien trabajando.
     $.clock.every(MS_FOTOGRAMA, async () => {
       if (!animando) return
+      if (silencio > 0) {
+        silencio--
+        return
+      }
       const ahora = await $.clock.now()
       await update($, reloj, r => ({ frame: r.frame + 1, ahora }))
     })
@@ -337,9 +343,14 @@ export const register: Register = on => {
       $.ui.toast(`Reintentando ${id}…`)
     }
 
-    const cambiar = (id: string) => update($, foco, () => id)
-    const alternar = (clave: string) =>
-      update($, abiertos, l => (l.includes(clave) ? l.filter(x => x !== clave) : [...l, clave]))
+    const cambiar = (id: string) => {
+      silencio = 6
+      return update($, foco, () => id)
+    }
+    const alternar = (clave: string) => {
+      silencio = 6
+      return update($, abiertos, l => (l.includes(clave) ? l.filter(x => x !== clave) : [...l, clave]))
+    }
 
     // ---- cabecera y pestañas: sin marcos, separadas con líneas tenues
     const regla = (
@@ -737,7 +748,10 @@ export const register: Register = on => {
           <Button
             key="razon"
             label={verRazon ? '∴ razonamiento: abierto' : '∴ razonamiento: plegado'}
-            onPress={() => update($, razon, v => !v)}
+            onPress={() => {
+              silencio = 6
+              void update($, razon, v => !v)
+            }}
           />
           <Button
             key="todo"
