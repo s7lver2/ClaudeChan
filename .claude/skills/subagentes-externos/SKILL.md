@@ -23,7 +23,10 @@ No lo decidas por tu cuenta ni reutilices la respuesta de un desarrollo anterior
 Si elige externos, pregunta también con cuál o cuáles quiere ejecutar, con selección múltiple y las opciones de la tabla de la sección 3: MiniMax M4, Nemotron 3.5 Super VL, Solar Mini 4.5 y, como reserva lenta, Kimi / GLM. Pon primero el que recomiendes para esta tarea y di en una línea por qué (por ejemplo, que el trabajo es visual y Nemotron o MiniMax ven imágenes).
 
 - El modelo lo elige el usuario, no tú. Si marca varios, repártelos entre las tareas y dile cómo has hecho el reparto antes de lanzar.
-- El CLI lo decides tú: el que soporte el modelo. Si lo soportan los dos, usa `opencode`, que adjunta varias imágenes (Hermes solo una). Solar solo va por Hermes.
+- El CLI: si el modelo solo va por uno, ese. Si lo soportan los dos, **pregunta cuál** (selección única) y recomienda según la tarea:
+  - **Hermes**: su salida JSON está comprobada, así que el panel en vivo muestra herramientas con su resultado y tokens reales; adjunta una sola imagen. Es la opción por defecto si no hay imágenes o si el usuario quiere ver bien qué hace cada agente.
+  - **OpenCode**: adjunta varias imágenes, pero su formato JSON no está probado en esta máquina, así que el panel puede mostrar menos detalle.
+  Solar solo va por Hermes. Ofrece siempre Hermes como alternativa a OpenCode, y no cambies de CLI a mitad de plan sin preguntar.
 - No cambies de modelo a mitad de plan por tu cuenta, ni siquiera para reintentar una tarea fallida. Si crees que otro modelo lo haría mejor, propónlo y espera.
 - Esta pregunta se repite en cada desarrollo nuevo, igual que la primera.
 
@@ -96,6 +99,12 @@ Relanzar borra la carpeta de la tarea; copia antes lo que quieras conservar.
 ### Permisos
 
 En modo no interactivo los CLI deniegan lo que requeriría confirmación. `"auto_aprobar": true` activa `--yolo` (Hermes) o `--auto` (OpenCode), que ejecutan órdenes sin preguntar. Un worktree no es un sandbox, así que pide permiso al usuario antes de activarlo.
+
+### Mesa de control y alertas (mod `subagentes-en-vivo`)
+
+- **Detener:** el botón escribe `.subagentes/ordenes.json` y `lanzar.py` mata esa tarea (estado `DETENIDO`).
+- **Reintentar:** relanza solo esa tarea (`lanzar.py lote tareas.json --solo <id>`); el índice guarda cómo.
+- **Cuota de MiniMax:** `lanzar.py` busca la clave del plan fuera del repo, en este orden: variable `MINIMAX_API_KEY`, el fichero `~/.claudechan/minimax_key` o el `.env` de Hermes. Nunca se escribe en el proyecto.
 
 ### Ver el progreso en vivo
 

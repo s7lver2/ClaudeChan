@@ -1,7 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, RenderChildren } from 'claude-code'
 
-import type { Evento, Plan, Reloj, Tarea } from '../types'
+import type { Evento, Plan, Registro, Reloj, Tarea } from '../types'
+import { alertas } from './alertas'
+import type { Alerta } from './alertas'
+import { atascado, costeEur, segundos, tokensTotales } from './calculo'
 import { parsear } from './parse'
 import type { Parseado } from './parse'
 
@@ -18,7 +21,7 @@ const LINEAS_EXPANDIDO = 120
 // Cambia la etiqueta si cambian los campos de Tarea: rechaza lo que guardó una
 // versión anterior, que sobrevive a una recarga.
 const tareas = atom({ plugin: 'subagentes-en-vivo', key: 'tareas' } as const, [], {
-  shape: 'tareas-7',
+  shape: 'tareas-8',
 })
 const plan = atom({ plugin: 'subagentes-en-vivo', key: 'plan' } as const, null as Plan | null, {
   shape: 'plan-1',
@@ -26,6 +29,7 @@ const plan = atom({ plugin: 'subagentes-en-vivo', key: 'plan' } as const, null a
 const foco = atom({ plugin: 'subagentes-en-vivo', key: 'foco' } as const, '')
 // Claves "id:n" de los resultados desplegados; "*" los despliega todos.
 const abiertos = atom({ plugin: 'subagentes-en-vivo', key: 'abiertos' } as const, [] as string[])
+const historial = atom({ plugin: 'subagentes-en-vivo', key: 'historial' } as const, [] as Registro[])
 const razon = atom({ plugin: 'subagentes-en-vivo', key: 'razon' } as const, false)
 const reloj = atom({ plugin: 'subagentes-en-vivo', key: 'reloj' } as const, {
   frame: 0,
@@ -45,7 +49,6 @@ type Fila = {
 type Indice = { lote: number; tareas: Fila[]; plan?: Plan }
 
 const GIRO = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢']
-const ATASCO_MS = 5 * 60_000
 const VERBOS = ['Trabajando', 'Leyendo el repo', 'Pensando', 'Escribiendo', 'Probando']
 
 // El estado se lee por el glifo: ● trabaja · ○ en cola · ✓ hecho · ! dudas · ▲ bloqueado · ✗ falló
@@ -55,6 +58,7 @@ function glifo(estado: string, frame = 0): string {
   if (estado === 'DONE') return '✓'
   if (estado === 'DONE_WITH_CONCERNS') return '!'
   if (estado === 'NEEDS_CONTEXT' || estado === 'BLOCKED') return '▲'
+  if (estado === 'DETENIDO') return '■'
   return '✗'
 }
 
@@ -62,7 +66,7 @@ function color(estado: string): 'inactive' | 'claude' | 'success' | 'warning' | 
   if (estado === 'EN_COLA') return 'inactive'
   if (estado === 'EN_CURSO') return 'claude'
   if (estado === 'DONE') return 'success'
-  if (estado === 'DONE_WITH_CONCERNS' || estado === 'NEEDS_CONTEXT') return 'warning'
+  if (estado === 'DONE_WITH_CONCERNS' || estado === 'NEEDS_CONTEXT' || estado === 'DETENIDO') return 'warning'
   return 'error'
 }
 
@@ -71,10 +75,6 @@ function tiempo(s: number): string {
   return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`
 }
 
-function segundos(t: Tarea, ahora: number): number {
-  if (t.inicio_ms === 0) return 0
-  return Math.max(0, Math.round(((t.fin_ms ?? ahora) - t.inicio_ms) / 1000))
-}
 
 function barra(pct: string): string {
   const n = Math.max(0, Math.min(10, Math.round(parseFloat(pct) / 10)))
@@ -95,6 +95,9 @@ export const register: Register = on => {
   const cache = new Map<string, { size: number; p: Parseado }>()
   const actividad = new Map<string, { size: number; t: number }>()
   let firmaPlan = ''
+  const avisadas = new Set<string>()
+  const registradas = new Set<string>()
+  let cargado = false
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -109,6 +112,20 @@ export const register: Register = on => {
         indice = JSON.parse(await $.fs.read(INDICE))
       } catch {
         return // todavía no hay ningún lote lanzado
+      }
+
+      if (!cargado) {
+        cargado = true
+        try {
+          const guardado = await $.store.get('historial')
+          if (typeof guardado === 'string') {
+            const lista = JSON.parse(guardado) as Registro[]
+            for (const r of lista) registradas.add(r.k)
+            await update($, historial, () => lista)
+          }
+        } catch {
+          // sin historial todavía
+        }
       }
 
       const nuevas: Tarea[] = []
@@ -180,6 +197,29 @@ export const register: Register = on => {
         }
         estados.set(t.id, t.estado)
       }
+      // Alertas: un toast la primera vez que aparece cada una.
+      for (const a of alertas(nuevas, indice.plan ?? null, ahoraSondeo)) {
+        if (!avisadas.has(a.k)) {
+          avisadas.add(a.k)
+          $.ui.toast(`⚠ ${a.txt}`)
+        }
+      }
+
+      // Historial por modelo: una entrada por tarea terminada, que sobrevive entre sesiones.
+      const finales = ['DONE', 'DONE_WITH_CONCERNS', 'BLOCKED', 'NEEDS_CONTEXT', 'TIMEOUT', 'DETENIDO']
+      const nuevos: Registro[] = []
+      for (const t of nuevas) {
+        const k = `${indice.lote}:${t.id}:${t.inicio_ms}`
+        if ((finales.includes(t.estado) || t.estado.startsWith('ERROR') || t.estado === 'SIN_INFORME') && !registradas.has(k)) {
+          registradas.add(k)
+          nuevos.push({ k, modelo: t.modelo, estado: t.estado, seg: segundos(t, ahoraSondeo), eur: costeEur(t), tok: tokensTotales(t).n })
+        }
+      }
+      if (nuevos.length > 0) {
+        await update($, historial, h => [...h, ...nuevos].slice(-300))
+        await $.store.set('historial', JSON.stringify([...(await read($, historial))]))
+      }
+
       const vivos = nuevas.filter(t => t.estado === 'EN_CURSO').length
       animando = vivos > 0
       $.ui.status(vivos > 0 ? `Subagentes: ${vivos} en curso de ${nuevas.length}` : undefined)
@@ -215,6 +255,7 @@ export const register: Register = on => {
     const verRazon = await read($, razon)
     const { frame, ahora: ahoraReloj } = await read($, reloj)
     const cuota = await read($, plan)
+    const registros = await read($, historial)
     const ahora = ahoraReloj || (await $.clock.now())
 
     if (lista.length === 0) {
@@ -248,6 +289,34 @@ export const register: Register = on => {
     const totalEur = lista.reduce((n, x) => n + costeEur(x), 0)
     const totalTok = lista.reduce((n, x) => n + tokensTotales(x).n, 0)
     const hayEstimado = lista.some(x => !tokensTotales(x).real)
+    const avisos = alertas(lista, cuota, ahora)
+
+    // Mesa de control. Detener: el panel deja una orden y lanzar.py la ejecuta. Reintentar: se relanza esa tarea sola.
+    const detener = async (id: string) => {
+      let n = 1
+      try {
+        const previo = JSON.parse(await $.fs.read('.subagentes/ordenes.json')) as { ordenes: { n: number }[] }
+        n = Math.max(0, ...previo.ordenes.map(o => o.n)) + 1
+      } catch {
+        // primera orden
+      }
+      await $.fs.write('.subagentes/ordenes.json', JSON.stringify({ ordenes: [{ n, accion: 'detener', id }] }))
+      $.ui.toast(`Deteniendo ${id}…`)
+    }
+    const reintentar = async (id: string) => {
+      let lanzar: string[] | undefined
+      try {
+        lanzar = (JSON.parse(await $.fs.read(INDICE)) as { lanzar?: string[] }).lanzar
+      } catch {
+        lanzar = undefined
+      }
+      if (!lanzar) {
+        $.ui.toast('No sé cómo relanzar: lanza el lote de nuevo con lanzar.py')
+        return
+      }
+      void $.process.spawn({ argv: [...lanzar, '--solo', id] })
+      $.ui.toast(`Reintentando ${id}…`)
+    }
 
     const cambiar = (id: string) => update($, foco, () => id)
     const alternar = (clave: string) =>
@@ -304,7 +373,7 @@ export const register: Register = on => {
         </Text>
       ) : (
         <Text mono dimColor>
-          MiniMax · define MINIMAX_API_KEY para ver el plan
+          MiniMax · sin clave: ponla en MINIMAX_API_KEY o ~/.claudechan/minimax_key
         </Text>
       )
 
@@ -313,6 +382,16 @@ export const register: Register = on => {
         {cabecera}
         {pestanas}
         {regla}
+        {avisos.length > 0 ? (
+          <Box flexDirection="column">
+            {avisos.map(a => (
+              <Text mono color={a.grave ? 'warning' : undefined} dimColor={!a.grave}>
+                {'▲ '}
+                {a.txt}
+              </Text>
+            ))}
+          </Box>
+        ) : null}
         {hijos}
         {regla}
         {pie}
@@ -365,6 +444,67 @@ export const register: Register = on => {
           ) : null}
         </Box>
       )
+
+      // Línea de tiempo: una barra por agente sobre el tramo que cubre el lote.
+      const conInicio = lista.filter(x => x.inicio_ms > 0)
+      const t0 = conInicio.length > 0 ? Math.min(...conInicio.map(x => x.inicio_ms)) : ahora
+      const tramo = Math.max(1, ahora - t0)
+      const ANCHO = 40
+      const lineaTiempo =
+        conInicio.length > 0 ? (
+          <Box flexDirection="column">
+            <Text mono bold>
+              Línea de tiempo
+            </Text>
+            {conInicio.map(x => {
+              const ini = Math.round(((x.inicio_ms - t0) / tramo) * ANCHO)
+              const largo = Math.max(1, Math.round((((x.fin_ms ?? ahora) - x.inicio_ms) / tramo) * ANCHO))
+              return (
+                <Box>
+                  <Text mono dimColor>
+                    {x.id.slice(0, 10).padEnd(11)}
+                  </Text>
+                  <Text mono color={color(x.estado)}>
+                    {' '.repeat(ini)}
+                    {'█'.repeat(largo)}
+                  </Text>
+                </Box>
+              )
+            })}
+            <Text mono dimColor>
+              {' '.repeat(11)}0 {'─'.repeat(ANCHO - 8)} {tiempo(Math.round(tramo / 1000))}
+            </Text>
+          </Box>
+        ) : null
+
+      // Ranking de modelos, con todo el historial guardado entre sesiones.
+      const porModelo = new Map<string, Registro[]>()
+      for (const r of registros) porModelo.set(r.modelo, [...(porModelo.get(r.modelo) ?? []), r])
+      const ranking =
+        porModelo.size > 0 ? (
+          <Box flexDirection="column">
+            <Text mono bold>
+              Modelos (histórico)
+            </Text>
+            {[...porModelo.entries()]
+              .sort((a, b) => b[1].length - a[1].length)
+              .map(([modelo, rs]) => {
+                const ok = rs.filter(r => r.estado === 'DONE' || r.estado === 'DONE_WITH_CONCERNS').length
+                const medio = (f: (r: Registro) => number) => rs.reduce((n, r) => n + f(r), 0) / rs.length
+                return (
+                  <Box>
+                    <Text mono dimColor>
+                      {modelo.padEnd(11)}
+                    </Text>
+                    <Text mono>
+                      {rs.length} ejecuciones · {Math.round((ok / rs.length) * 100)} % éxito ·{' '}
+                      {tiempo(Math.round(medio(r => r.seg)))} de media · {fmtEur(medio(r => r.eur))} cada una
+                    </Text>
+                  </Box>
+                )
+              })}
+          </Box>
+        ) : null
 
       return marco(
         <Box flexDirection="column" gap="md">
@@ -427,6 +567,8 @@ export const register: Register = on => {
             {atascados.length > 0 ? kv('Atascados', String(atascados.length), atascados.map(x => x.id).join(', ')) : null}
             {kv('Coste', fmtEur(totalEur), comparar(totalEur))}
           </Box>
+          {lineaTiempo}
+          {ranking}
         </Box>,
       )
     }
@@ -477,6 +619,11 @@ export const register: Register = on => {
       const puntoColor = v.e ? 'error' : v.fin ? 'success' : 'claude'
       const punto = v.fin || frame % 12 < 6 ? '●' : '○'
       const imgs = (v.o.match(IMAGEN) ?? []).slice(0, 3)
+      const dl = v.d ?? []
+      const dmostrar = abierto ? dl.slice(0, LINEAS_EXPANDIDO) : dl.slice(0, 6)
+      const dmas = dl.length - dmostrar.length
+      const anadidas = dl.filter(l => l.startsWith('+')).length
+      const quitadas = dl.filter(l => l.startsWith('-')).length
 
       return (
         <Box flexDirection="column">
@@ -498,11 +645,34 @@ export const register: Register = on => {
                 {(v.ms / 1000).toFixed(1).replace('.', ',')}s
               </Text>
             ) : null}
-            {lineas.length > 0 ? (
+            {lineas.length > 0 || dl.length > 0 ? (
               <Button key={`r-${clave}`} label={abierto ? ' ▾' : ' ▸'} onPress={() => alternar(clave)} />
             ) : null}
           </Box>
-          {!v.fin ? (
+          {dl.length > 0 ? (
+            <Box flexDirection="column">
+              <Text mono dimColor>
+                {'  ⎿ '}
+                {v.fin ? 'Actualizado' : 'Actualizando'} +{anadidas} −{quitadas}
+              </Text>
+              {dmostrar.map(l => (
+                <Text
+                  mono
+                  wrap="wrap"
+                  color={l.startsWith('+') ? 'diffAdded' : l.startsWith('-') ? 'diffRemoved' : undefined}
+                  dimColor={!l.startsWith('+') && !l.startsWith('-')}
+                >
+                  {'    '}
+                  {l}
+                </Text>
+              ))}
+              {dmas > 0 ? (
+                <Text mono dimColor>
+                  {'    '}… +{dmas} líneas
+                </Text>
+              ) : null}
+            </Box>
+          ) : !v.fin ? (
             <Text mono dimColor>
               {'  ⎿ '}ejecutando…
             </Text>
@@ -542,6 +712,11 @@ export const register: Register = on => {
         </Box>
 
         <Box gap="sm" flexWrap="wrap">
+          {corriendo ? (
+            <Button key="detener" label="■ detener" onPress={() => detener(t.id)} />
+          ) : (
+            <Button key="reintentar" label="↻ reintentar" onPress={() => reintentar(t.id)} />
+          )}
           <Button
             key="razon"
             label={verRazon ? '∴ razonamiento: visible' : '∴ razonamiento: oculto'}
@@ -596,29 +771,13 @@ const ES_ESCRITURA = /^(Write|Update)$/
 const ES_EJECUCION = /^Bash$/
 const ES_TEST = /test|pytest|jest|vitest|cargo test|npm t/i
 
-function atascado(t: Tarea, ahora: number): boolean {
-  return t.estado === 'EN_CURSO' && t.act_ms > 0 && ahora - t.act_ms > ATASCO_MS
-}
 
-// Tokens del CLI si los informó; si no, una estimación (~4 caracteres por token) sobre el encargo y el log.
-function tokensTotales(t: Tarea): { n: number; real: boolean } {
-  if (t.entrada + t.salida > 0) return { n: t.entrada + t.salida, real: true }
-  return { n: Math.round((t.bytes + t.prompt.length) / 4), real: false }
-}
 
 function fmtTok(n: number, real: boolean): string {
   const p = real ? '' : '~'
   return n >= 1_000_000 ? `${p}${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${p}${(n / 1000).toFixed(1)}k` : `${p}${n}`
 }
 
-// Con tokens informados el coste es exacto; si no, el encargo cuenta como entrada y el log como salida.
-function costeEur(t: Tarea): number {
-  const [pIn, pOut, eurPorUsd] = t.precio
-  const real = t.entrada + t.salida > 0
-  const entrada = real ? t.entrada : t.prompt.length / 4
-  const salida = real ? t.salida : t.bytes / 4
-  return ((entrada * pIn + salida * pOut) / 1e6) * eurPorUsd
-}
 
 function fmtEur(eur: number): string {
   return eur < 0.01 ? '<0,01 €' : `${eur.toFixed(2).replace('.', ',')} €`

@@ -41,6 +41,8 @@ EUR_POR_USD = float(os.environ.get("EUR_POR_USD", "0.92"))  # supuesto, ajústal
 # en .subagentes/vivo.json del directorio desde el que se ejecuta este script, que debe
 # ser la raíz del proyecto de la sesión. Sin el mod no estorba: son 2 KB.
 _candado = threading.Lock()
+_procesos = {}      # id -> Popen, para poder detener una tarea desde el panel
+_detenidas = set()  # ids que el usuario ha parado
 _indice = {"lote": 0, "tareas": []}
 _ruta_indice = None
 
@@ -52,7 +54,7 @@ def _leer():
         return {"lote": 0, "tareas": []}
 
 
-def indice_iniciar(tareas):
+def indice_iniciar(tareas, archivo=None):
     """Añade las tareas al índice sin borrar las de otros lotes que sigan en marcha."""
     global _ruta_indice
     _ruta_indice = pathlib.Path.cwd() / ".subagentes" / "vivo.json"
@@ -63,6 +65,9 @@ def indice_iniciar(tareas):
         previo = _leer()["tareas"] if _ruta_indice.exists() else []
         ids = {t["id"] for t in nuevas}
         _indice["lote"] = int(time.time() * 1000)
+        if archivo is not None:
+            # Cómo relanzar una tarea suelta: lo usa el botón «reintentar» del panel.
+            _indice["lanzar"] = [sys.executable, str(pathlib.Path(__file__).resolve()), "lote", str(archivo)]
         _indice["tareas"] = [f for f in previo if f["id"] not in ids] + nuevas
         _guardar()
 
@@ -89,10 +94,34 @@ def _guardar():
 CUOTA_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent"
 
 
+def clave_minimax():
+    """La clave del plan, buscada siempre fuera del repo: variable de entorno, ~/.claudechan/minimax_key,
+    o el .env que Hermes ya tiene. Nunca se escribe ni se imprime."""
+    if os.environ.get("MINIMAX_API_KEY"):
+        return os.environ["MINIMAX_API_KEY"].strip()
+    propio = pathlib.Path.home() / ".claudechan" / "minimax_key"
+    try:
+        if propio.is_file():
+            return propio.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        pass
+    hogares = [os.environ.get("HERMES_HOME"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "hermes"),
+               str(pathlib.Path.home() / ".hermes")]
+    for h in filter(None, hogares):
+        try:
+            for linea in (pathlib.Path(h) / ".env").read_text(encoding="utf-8").splitlines():
+                m = re.match(r"\s*MINIMAX_API_KEY\s*=\s*(.+?)\s*$", linea)
+                if m:
+                    return m.group(1).strip("\"'")
+        except OSError:
+            continue
+    return None
+
+
 def cuota_minimax():
     """Porcentaje usado del plan de MiniMax (ventana de 5 h y semanal), o None sin clave o sin red.
     Necesita la clave del plan en MINIMAX_API_KEY; la API solo da porcentajes, no tokens absolutos."""
-    clave = os.environ.get("MINIMAX_API_KEY")
+    clave = clave_minimax()
     if not clave:
         return None
     try:
@@ -105,6 +134,29 @@ def cuota_minimax():
                 "estado5": m["current_interval_status"], "ts": int(time.time() * 1000)}
     except Exception:
         return None
+
+
+def ordenes_vigilar(parar):
+    """Atiende .subagentes/ordenes.json, que escribe el panel: {"ordenes": [{"n": 3, "accion": "detener", "id": "ana"}]}."""
+    ruta = pathlib.Path.cwd() / ".subagentes" / "ordenes.json"
+
+    def leer():
+        try:
+            return json.loads(ruta.read_text(encoding="utf-8")).get("ordenes", [])
+        except (OSError, ValueError):
+            return []
+
+    vistas = max((o.get("n", 0) for o in leer()), default=0)  # lo anterior a este lote no cuenta
+    while not parar.is_set():
+        for o in sorted(leer(), key=lambda x: x.get("n", 0)):
+            if o.get("n", 0) <= vistas:
+                continue
+            vistas = o["n"]
+            p = _procesos.get(o.get("id"))
+            if o.get("accion") == "detener" and p is not None:
+                _detenidas.add(o["id"])
+                matar(p)
+        parar.wait(1)
 
 
 def cuota_vigilar(parar):
@@ -140,21 +192,29 @@ def orden(cli, modelo, mensaje, imagenes, auto):
     return o
 
 
-def correr(o, cwd, registro, minutos):
+def matar(p):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+    else:
+        os.killpg(p.pid, signal.SIGKILL)
+
+
+def correr(o, cwd, registro, minutos, id_=None):
     # Sin colores y sin búfer, para que lo que escribe el agente llegue al log (y al panel) al momento.
     entorno = {**os.environ, "NO_COLOR": "1", "PYTHONUNBUFFERED": "1", "FORCE_COLOR": "0"}
     with open(registro, "w", encoding="utf-8", errors="replace") as log:
         p = subprocess.Popen(o, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                              env=entorno, start_new_session=os.name != "nt")
+        if id_:
+            _procesos[id_] = p
         try:
             return p.wait(timeout=minutos * 60)
         except subprocess.TimeoutExpired:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
-            else:
-                os.killpg(p.pid, signal.SIGKILL)
+            matar(p)
             p.wait()
             return "timeout"
+        finally:
+            _procesos.pop(id_, None)
 
 
 def preparar(tarea, base):
@@ -227,10 +287,12 @@ def ejecutar_tarea(t, base, simular):
     indice_actualizar(t["id"], estado="EN_CURSO", inicio_ms=int(time.time() * 1000),
                       log=str(carpeta / "salida.log"))
     (carpeta / "salida.log").touch()
-    codigo = correr(o, cwd, carpeta / "salida.log", minutos)
+    codigo = correr(o, cwd, carpeta / "salida.log", minutos, t["id"])
     informe = carpeta / "informe.md"
     estado = "SIN_INFORME"
-    if codigo == "timeout":
+    if t["id"] in _detenidas:
+        estado = "DETENIDO"
+    elif codigo == "timeout":
         estado = "TIMEOUT"
     elif codigo != 0:
         estado = f"ERROR_{codigo}"
@@ -246,6 +308,11 @@ def ejecutar_tarea(t, base, simular):
 def lote(args):
     archivo = pathlib.Path(args.archivo).resolve()
     tareas = json.loads(archivo.read_text(encoding="utf-8"))["tareas"]
+    if args.solo:
+        pedidas = set(args.solo.split(","))
+        tareas = [t for t in tareas if t.get("id") in pedidas]
+        if not tareas:
+            sys.exit(f"ninguna tarea con id {args.solo}")
     validar(tareas, archivo.parent, args.simular)
     for t in tareas:
         if MODELOS[t["modelo"]]["lento"]:
@@ -253,8 +320,9 @@ def lote(args):
     print(f"{len(tareas)} tareas, máximo {MAX_EXTERNOS} en paralelo.", flush=True)
     parar = threading.Event()
     if not args.simular:
-        indice_iniciar(tareas)
+        indice_iniciar(tareas, archivo)
         threading.Thread(target=cuota_vigilar, args=(parar,), daemon=True).start()
+        threading.Thread(target=ordenes_vigilar, args=(parar,), daemon=True).start()
     resultados = []
     with ThreadPoolExecutor(MAX_EXTERNOS) as grupo:
         futuros = {grupo.submit(ejecutar_tarea, t, archivo.parent, args.simular): t["id"] for t in tareas}
@@ -267,7 +335,7 @@ def lote(args):
             resultados.append(r)
             print(json.dumps(r, ensure_ascii=False), flush=True)
     parar.set()
-    if not args.simular:
+    if not args.simular and not args.solo:
         archivo.with_suffix(".resultados.json").write_text(
             json.dumps(resultados, ensure_ascii=False, indent=1), encoding="utf-8")
     sys.exit(0 if all(r["estado"] in ("DONE", "DONE_WITH_CONCERNS", "SIMULADO") for r in resultados) else 1)
@@ -303,6 +371,7 @@ def main():
     a = sub.add_parser("lote")
     a.add_argument("archivo")
     a.add_argument("--simular", action="store_true", help="prepara todo y muestra las órdenes sin lanzar")
+    a.add_argument("--solo", help="ids separados por comas: relanza solo esas tareas")
     a.set_defaults(f=lote)
     b = sub.add_parser("vision")
     b.add_argument("--cli", required=True, choices=["hermes", "opencode"])

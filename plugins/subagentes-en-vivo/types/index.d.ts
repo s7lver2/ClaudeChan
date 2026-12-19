@@ -1,7 +1,7 @@
 export type Evento =
   | { k: 'texto'; t: string }
   | { k: 'razon'; t: string }
-  | { k: 'tool'; id: string; n: string; a: string; o: string; e: boolean; ms: number; fin: boolean; sc?: boolean }
+  | { k: 'tool'; id: string; n: string; a: string; o: string; e: boolean; ms: number; fin: boolean; sc?: boolean; d?: string[] }
 
 export type Tarea = {
   id: string
@@ -28,12 +28,15 @@ export type Tarea = {
 }
 
 /** Consumo del plan de MiniMax según lanzar.py (solo porcentajes). */
+/** Un registro del historial de ejecuciones por modelo. */
+export type Registro = { k: string; modelo: string; estado: string; seg: number; eur: number; tok: number }
+
 export type Plan = { p5: string; pw: string; fin5_ms: number; finw_ms: number; estado5: number; ts: number }
 
 export type Reloj = { frame: number; ahora: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    'subagentes-en-vivo': { tareas: Shaped<Tarea[]>; foco: string; reloj: Reloj; plan: Shaped<Plan | null>; abiertos: string[]; razon: boolean }
+    'subagentes-en-vivo': { tareas: Shaped<Tarea[]>; foco: string; reloj: Reloj; plan: Shaped<Plan | null>; abiertos: string[]; razon: boolean; historial: Registro[] }
   }
 }

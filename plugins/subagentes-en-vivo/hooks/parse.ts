@@ -23,6 +23,33 @@ function recortar(s: string): string {
   return s.length > MAX_SALIDA ? s.slice(0, MAX_SALIDA) + '\n…' : s
 }
 
+const VIEJO = ['old_string', 'oldString', 'old_text', 'oldText', 'old']
+const NUEVO = ['new_string', 'newString', 'new_text', 'newText', 'new']
+const MAX_DIFF = 200
+
+function primero(o: Record<string, unknown>, claves: string[]): string | undefined {
+  for (const k of claves) if (typeof o[k] === 'string') return o[k] as string
+  return undefined
+}
+
+/** Líneas "+ / - / espacio" a partir de la entrada de un patch: texto viejo y nuevo, o un diff unificado. */
+function diffDe(entrada: unknown): string[] | undefined {
+  if (!entrada || typeof entrada !== 'object') return undefined
+  const o = entrada as Record<string, unknown>
+  const viejo = primero(o, VIEJO)
+  const nuevo = primero(o, NUEVO)
+  if (viejo !== undefined || nuevo !== undefined) {
+    const l = [
+      ...(viejo ? viejo.split('\n').map(x => '-' + x) : []),
+      ...(nuevo ? nuevo.split('\n').map(x => '+' + x) : []),
+    ]
+    return l.slice(0, MAX_DIFF)
+  }
+  const u = primero(o, ['diff', 'patch', 'content_diff'])
+  if (u) return u.split('\n').filter(x => /^[+\- @]/.test(x)).slice(0, MAX_DIFF)
+  return undefined
+}
+
 // Un resumen de una línea de los argumentos de una herramienta.
 function argumentos(entrada: unknown): string {
   if (entrada === null || entrada === undefined) return ''
@@ -86,8 +113,10 @@ export function parsear(log: string): Parseado {
     if (ultimo && ultimo.k === clase) ultimo.t += delta
     else eventos.push({ k: clase, t: delta })
   }
-  const abrirTool = (id: string, n: string, a: string) => {
+  const abrirTool = (id: string, n: string, a: string, entrada?: unknown) => {
     const ev: Extract<Evento, { k: 'tool' }> = { k: 'tool', id, n: nombreNativo(n), a: limpiarArgs(a), o: '', e: false, ms: 0, fin: false }
+    const d = diffDe(entrada)
+    if (d) ev.d = d
     eventos.push(ev)
     if (id !== '') pendientes.set(id, ev)
     else sinId.push(ev)
@@ -128,8 +157,8 @@ export function parsear(log: string): Parseado {
             abrirTexto('texto', texto(j.text ?? p.text))
             break
           case 'tool_use':
-            if (j.name !== undefined) abrirTool(texto(j.tool_call_id), texto(j.name), argumentos(j.input))
-            else abrirTool(texto(p.callID), texto(p.tool), argumentos(p.state?.input)) // OpenCode
+            if (j.name !== undefined) abrirTool(texto(j.tool_call_id), texto(j.name), argumentos(j.input), j.input)
+            else abrirTool(texto(p.callID), texto(p.tool), argumentos(p.state?.input), p.state?.input) // OpenCode
             break
           case 'tool_result':
             cerrarTool(texto(j.tool_call_id), texto(j.name), texto(j.output), Boolean(j.is_error), Number(j.duration_ms) || 0)
@@ -150,7 +179,7 @@ export function parsear(log: string): Parseado {
           case 'tool': {
             const est = (p.state ?? {}) as Record<string, any>
             const id = texto(p.callID)
-            if (!pendientes.has(id)) abrirTool(id, texto(p.tool), argumentos(est.input))
+            if (!pendientes.has(id)) abrirTool(id, texto(p.tool), argumentos(est.input), est.input)
             if (est.status === 'completed' || est.status === 'error') {
               const ms = est.time?.end && est.time?.start ? Number(est.time.end) - Number(est.time.start) : 0
               cerrarTool(id, texto(p.tool), texto(est.output ?? est.error), est.status === 'error', ms)
