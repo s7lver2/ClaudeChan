@@ -13,7 +13,7 @@ const INDICE = '.subagentes/vivo.json'
 // Toda la conversación, hasta donde aguante: el log se lee entero (hasta 4 MiB) y se guardan hasta 2000 eventos.
 const EVENTOS_GUARDADOS = 2000
 const BYTES_COLA = 4 * 1024 * 1024
-const MS_FOTOGRAMA = 140
+const MS_FOTOGRAMA = 250
 const MAX_PROMPT = 1500
 const LINEAS_COLAPSADO = 8
 const LINEAS_EXPANDIDO = 40
@@ -112,6 +112,7 @@ export const register: Register = on => {
   let silencio = 0
   // `pendiente` cuenta fotogramas hasta bajar al final (deja que lo nuevo se dibuje antes de medir).
   let pendiente = 0
+  let enTerminal = false // lo fija el dibujo del panel: el evento de scroll no dice en qué superficie está
   // Libro de gasto del proyecto: "id:inicio_ms" -> euros (monótono). Se guarda en $.store bajo la raíz del proyecto.
   let raiz = ''
   let inicioSesion = 0
@@ -374,7 +375,8 @@ export const register: Register = on => {
 
   // En el terminal el plugin sí oye la rueda: arriba = deja de seguir, abajo del todo = vuelve a seguir.
   on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
-    if (e.origin.kind === 'person') {
+    // Solo el terminal informa de la rueda con fiabilidad; en Desktop este evento podía reactivar «seguir» sin querer.
+    if (enTerminal && e.origin.kind === 'person') {
       const abajo = e.offset >= e.contentRows - e.bodyRows - 1
       if (abajo !== (await read($, seguir))) await update($, seguir, () => abajo)
     }
@@ -389,18 +391,23 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const todas = await read($, tareas)
-    const cerr = await read($, cerrados)
+    // Las lecturas van en paralelo: cuanto menos tarda un dibujo, menos pulsaciones caen a mitad de uno.
+    const [todas, cerr, elegido, desplegados, verRazon, siguiendo, reloj0, cuota, dinero, todasFichas, registros] =
+      await Promise.all([
+        read($, tareas),
+        read($, cerrados),
+        read($, foco),
+        read($, abiertos),
+        read($, razon),
+        read($, seguir),
+        read($, reloj),
+        read($, plan),
+        read($, gasto),
+        read($, fichas),
+        read($, historial),
+      ])
     const lista = todas.filter(x => !cerr.includes(`${x.id}:${x.inicio_ms}`))
-    const elegido = await read($, foco)
-    const desplegados = await read($, abiertos)
-    const verRazon = await read($, razon)
-    const siguiendo = await read($, seguir)
-    const { frame, ahora: ahoraReloj } = await read($, reloj)
-    const cuota = await read($, plan)
-    const dinero = await read($, gasto)
-    const todasFichas = await read($, fichas)
-    const registros = await read($, historial)
+    const { frame, ahora: ahoraReloj } = reloj0
     const ahora = ahoraReloj || (await $.clock.now())
 
     if (lista.length === 0) {
@@ -537,6 +544,7 @@ export const register: Register = on => {
 
     // Barra de nivel con cajas de fondo (no con caracteres): nítida y alineada en cualquier fuente.
     const terminal = e.surface === 'terminal'
+    enTerminal = terminal
     const nivel = (pct: number, ancho?: number) => (
       <Box
         {...(ancho !== undefined ? { width: ancho } : { flexGrow: 1 })}
