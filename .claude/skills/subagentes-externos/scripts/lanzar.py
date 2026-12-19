@@ -187,6 +187,22 @@ def cuota_vigilar(parar):
         parar.wait(60)
 
 
+def pulso_vigilar(parar):
+    """Latido: cada 5 s marca `pulso` en las tareas que este proceso tiene vivas. Si alguien mata el lanzador
+    (TaskStop, cerrar la terminal) el estado EN_CURSO se queda escrito; sin latido, el panel sabe que murió."""
+    while not parar.is_set():
+        vivas = list(_procesos)
+        if vivas:
+            ahora = int(time.time() * 1000)
+            with _candado:
+                _indice["tareas"] = _leer()["tareas"]
+                for fila in _indice["tareas"]:
+                    if fila["id"] in vivas:
+                        fila["pulso"] = ahora
+                _guardar()
+        parar.wait(5)
+
+
 def orden(cli, modelo, mensaje, imagenes, auto):
     conf = MODELOS[modelo][cli]
     ejecutable = shutil.which(cli) or cli
@@ -340,6 +356,7 @@ def lote(args):
         indice_iniciar(tareas, archivo)
         threading.Thread(target=cuota_vigilar, args=(parar,), daemon=True).start()
         threading.Thread(target=ordenes_vigilar, args=(parar,), daemon=True).start()
+        threading.Thread(target=pulso_vigilar, args=(parar,), daemon=True).start()
     resultados = []
     with ThreadPoolExecutor(MAX_EXTERNOS) as grupo:
         futuros = {grupo.submit(ejecutar_tarea, t, archivo.parent, args.simular): t["id"] for t in tareas}

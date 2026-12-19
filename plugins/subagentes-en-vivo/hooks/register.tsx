@@ -4,7 +4,7 @@ import type { Register, RenderChildren } from 'claude-code'
 import type { Evento, Plan, Registro, Reloj, Tarea } from '../types'
 import { alertas } from './alertas'
 import type { Alerta } from './alertas'
-import { atascado, costeEur, segundos, tokensTotales } from './calculo'
+import { ATASCO_MS, atascado, costeEur, segundos, tokensTotales } from './calculo'
 import { parsear } from './parse'
 import type { Parseado } from './parse'
 
@@ -45,6 +45,8 @@ type Fila = {
   fin_ms: number | null
   log: string
   precio?: [number, number, number]
+  /** Latido de lanzar.py (ms); si deja de llegar, el lanzador murió y la tarea no sigue. */
+  pulso?: number
 }
 type Indice = { lote: number; tareas: Fila[]; plan?: Plan; lanzar?: string[] }
 
@@ -58,7 +60,7 @@ function glifo(estado: string, frame = 0): string {
   if (estado === 'DONE') return '✓'
   if (estado === 'DONE_WITH_CONCERNS') return '!'
   if (estado === 'NEEDS_CONTEXT' || estado === 'BLOCKED') return '▲'
-  if (estado === 'DETENIDO') return '■'
+  if (estado === 'DETENIDO' || estado === 'ABANDONADO') return '■'
   return '✗'
 }
 
@@ -66,7 +68,7 @@ function color(estado: string): 'inactive' | 'claude' | 'success' | 'warning' | 
   if (estado === 'EN_COLA') return 'inactive'
   if (estado === 'EN_CURSO') return 'claude'
   if (estado === 'DONE') return 'success'
-  if (estado === 'DONE_WITH_CONCERNS' || estado === 'NEEDS_CONTEXT' || estado === 'DETENIDO') return 'warning'
+  if (estado === 'DONE_WITH_CONCERNS' || estado === 'NEEDS_CONTEXT' || estado === 'DETENIDO' || estado === 'ABANDONADO') return 'warning'
   return 'error'
 }
 
@@ -162,13 +164,18 @@ export const register: Register = on => {
             // aún no existe
           }
         }
+        // EN_CURSO sin latido = el lanzador murió (p. ej. Claude lo detuvo): no es un agente atascado, es un cadáver.
+        const act = actividad.get(fila.id)?.t ?? ahoraSondeo
+        const huerfana =
+          fila.estado === 'EN_CURSO' &&
+          (fila.pulso ? ahoraSondeo - fila.pulso > 30_000 : ahoraSondeo - act > 2 * ATASCO_MS)
         nuevas.push({
           id: fila.id,
           modelo: fila.modelo,
           cli: fila.cli,
-          estado: fila.estado,
+          estado: huerfana ? 'ABANDONADO' : fila.estado,
           inicio_ms: fila.inicio_ms,
-          fin_ms: fila.fin_ms,
+          fin_ms: huerfana ? Math.max(fila.pulso ?? 0, act) : fila.fin_ms,
           prompt: prompts.get(fila.id) ?? '',
           bytes: size,
           act_ms: actividad.get(fila.id)?.t ?? ahoraSondeo,
