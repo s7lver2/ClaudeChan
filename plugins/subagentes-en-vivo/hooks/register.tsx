@@ -29,6 +29,8 @@ const plan = atom({ plugin: 'subagentes-en-vivo', key: 'plan' } as const, null a
 const foco = atom({ plugin: 'subagentes-en-vivo', key: 'foco' } as const, '')
 // Claves "id:n" de los resultados desplegados; "*" los despliega todos.
 const abiertos = atom({ plugin: 'subagentes-en-vivo', key: 'abiertos' } as const, [] as string[])
+// Pestañas que el usuario ha cerrado, como "id:inicio_ms" (si se relanza, reaparece). Sobrevive entre sesiones.
+const cerrados = atom({ plugin: 'subagentes-en-vivo', key: 'cerrados' } as const, [] as string[])
 const historial = atom({ plugin: 'subagentes-en-vivo', key: 'historial' } as const, [] as Registro[])
 const razon = atom({ plugin: 'subagentes-en-vivo', key: 'razon' } as const, true)
 const reloj = atom({ plugin: 'subagentes-en-vivo', key: 'reloj' } as const, {
@@ -121,6 +123,12 @@ export const register: Register = on => {
 
       if (!cargado) {
         cargado = true
+        try {
+          const guardado = await $.store.get('cerrados')
+          if (typeof guardado === 'string') await update($, cerrados, () => JSON.parse(guardado) as string[])
+        } catch {
+          // nada cerrado todavía
+        }
         try {
           const guardado = await $.store.get('historial')
           if (typeof guardado === 'string') {
@@ -274,7 +282,9 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const lista = await read($, tareas)
+    const todas = await read($, tareas)
+    const cerr = await read($, cerrados)
+    const lista = todas.filter(x => !cerr.includes(`${x.id}:${x.inicio_ms}`))
     const elegido = await read($, foco)
     const desplegados = await read($, abiertos)
     const verRazon = await read($, razon)
@@ -343,6 +353,15 @@ export const register: Register = on => {
       $.ui.toast(`Reintentando ${id}…`)
     }
 
+    const terminada = (x: Tarea) => x.estado !== 'EN_CURSO' && x.estado !== 'EN_COLA'
+    const cerrar = async (ids: string[]) => {
+      silencio = 6
+      const claves = lista.filter(x => ids.includes(x.id) && terminada(x)).map(x => `${x.id}:${x.inicio_ms}`)
+      if (claves.length === 0) return
+      if (ids.includes(elegido.replace(/!$/, ''))) await update($, foco, () => '')
+      await update($, cerrados, c => [...c, ...claves].slice(-200))
+      await $.store.set('cerrados', JSON.stringify([...(await read($, cerrados))]))
+    }
     const cambiar = (id: string) => {
       silencio = 6
       return update($, foco, () => id)
@@ -386,12 +405,22 @@ export const register: Register = on => {
           onPress={() => cambiar('')}
         />
         {lista.map(x => (
-          <Button
-            key={x.id}
-            label={`${x.id === t?.id ? '[' : ' '} ${glifo(x.estado, frame)} ${x.id} ${x.id === t?.id ? ']' : ' '}`}
-            onPress={() => cambiar(x.id)}
-          />
+          <Box alignItems="center">
+            <Button
+              key={x.id}
+              label={`${x.id === t?.id ? '[' : ' '} ${glifo(x.estado, frame)} ${x.id} ${x.id === t?.id ? ']' : ' '}`}
+              onPress={() => cambiar(x.id)}
+            />
+            {terminada(x) ? <Button key={`x-${x.id}`} label="✕" onPress={() => cerrar([x.id])} /> : null}
+          </Box>
         ))}
+        {lista.filter(terminada).length > 1 ? (
+          <Button
+            key="cerrar-hechos"
+            label={`✕ cerrar terminados (${lista.filter(terminada).length})`}
+            onPress={() => cerrar(lista.filter(terminada).map(x => x.id))}
+          />
+        ) : null}
       </Box>
     )
 
