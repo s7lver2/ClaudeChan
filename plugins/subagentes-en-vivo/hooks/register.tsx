@@ -108,6 +108,10 @@ export const register: Register = on => {
   let ultimoRefresco = 0
   // Tras pulsar un botón la animación calla unos fotogramas: así el redibujado del clic no hace cola con el del giro.
   let silencio = 0
+  // Seguir el final de la conversación mientras no subas a mano: `pegado` lo marca la rueda/teclas del usuario,
+  // `pendiente` cuenta fotogramas hasta bajar (deja que la tabla nueva se dibuje antes de medir el final).
+  let pegado = true
+  let pendiente = 0
   // Libro de gasto del proyecto: "id:inicio_ms" -> euros (monótono). Se guarda en $.store bajo la raíz del proyecto.
   let raiz = ''
   let inicioSesion = 0
@@ -278,6 +282,7 @@ export const register: Register = on => {
       if (firma !== ultimo) {
         ultimo = firma
         await update($, tareas, () => nuevas)
+        pendiente = 2
       }
       // Fuera de un lote nadie consulta el plan: se pide a lanzar.py cada pocos minutos.
       const edadPlan = indice.plan ? ahoraSondeo - indice.plan.ts : Infinity
@@ -337,6 +342,18 @@ export const register: Register = on => {
       }
     })
 
+    // Autoscroll al final de la pestaña de un agente, salvo que el usuario haya subido.
+    $.clock.every(200, async () => {
+      if (pendiente === 0) return
+      if (--pendiente > 0) return
+      if (!pegado || (await read($, foco)) === '') return
+      try {
+        await $.ui.scroll({ in: PANE, to: 'end' })
+      } catch {
+        // el panel no está abierto o no se dibuja ahora
+      }
+    })
+
     // Animación: solo redibuja mientras haya alguien trabajando.
     $.clock.every(MS_FOTOGRAMA, async () => {
       if (!animando) return
@@ -348,6 +365,12 @@ export const register: Register = on => {
       await update($, reloj, r => ({ frame: r.frame + 1, ahora }))
     })
 
+    return next(e)
+  })
+
+  // La rueda o las teclas del usuario deciden si se sigue el final: abajo del todo = seguir, arriba = quieto.
+  on('ui.scroll', { requestId: PANE }, ($, e, next) => {
+    if (e.origin.kind === 'person') pegado = e.offset >= e.contentRows - e.bodyRows - 1
     return next(e)
   })
 
@@ -443,6 +466,8 @@ export const register: Register = on => {
     }
     const cambiar = (id: string) => {
       silencio = 6
+      pegado = true // al abrir una pestaña se empieza por lo último
+      pendiente = 3
       return update($, foco, () => id)
     }
     const alternar = (clave: string) => {
