@@ -76,7 +76,7 @@ const EMOJI = /^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u
 const NOMBRES: Record<string, string> = {
   bash: 'Bash', terminal: 'Bash', shell: 'Bash', sh: 'Bash', run: 'Bash', exec: 'Bash',
   read: 'Read', view: 'Read', cat: 'Read',
-  write: 'Write', create: 'Write',
+  write: 'Write', create: 'Write', write_file: 'Write', read_file: 'Read', search_files: 'Search', patch_file: 'Update',
   patch: 'Update', edit: 'Update', multiedit: 'Update', apply: 'Update',
   grep: 'Search', glob: 'Search', find: 'Search', search: 'Search',
 }
@@ -101,7 +101,7 @@ function nombreDeLinea(l: string): string {
 export function parsear(log: string): Parseado {
   const eventos: Evento[] = []
   const pendientes = new Map<string, Extract<Evento, { k: 'tool' }>>()
-  const sinId: Extract<Evento, { k: 'tool' }>[] = []
+  const abiertas: Extract<Evento, { k: 'tool' }>[] = [] // herramientas sin resultado todavía, las más antiguas primero
   let entrada = 0
   let salida = 0
   let pasosEntrada = 0
@@ -119,13 +119,15 @@ export function parsear(log: string): Parseado {
     if (d) ev.d = d
     eventos.push(ev)
     if (id !== '') pendientes.set(id, ev)
-    else sinId.push(ev)
+    abiertas.push(ev)
   }
   const cerrarTool = (id: string, n: string, salida: string, error: boolean, ms: number) => {
+    // Primero por id; si el CLI no lo repite igual, la herramienta abierta más antigua con ese mismo nombre
+    // (el nombre se compara ya normalizado: tool_use dice "write_file" y se pinta "Write_file").
     let ev = id !== '' ? pendientes.get(id) : undefined
-    if (!ev) {
-      const i = sinId.findIndex(x => x.n === n && !x.fin)
-      if (i >= 0) ev = sinId.splice(i, 1)[0]
+    if (!ev || ev.fin) {
+      const nat = nombreNativo(n)
+      ev = abiertas.find(x => x.n === nat) ?? (n === '' ? abiertas[0] : undefined)
     }
     if (!ev) {
       abrirTool(id, n, '…') // el comando quedó fuera de la ventana del log
@@ -148,6 +150,8 @@ export function parsear(log: string): Parseado {
     ev.e = error
     ev.ms = ms
     ev.fin = true
+    const pos = abiertas.indexOf(ev)
+    if (pos >= 0) abiertas.splice(pos, 1)
     for (const m of ev.o.match(IMAGEN) ?? []) imagenes.add(m.trim())
   }
 
@@ -170,11 +174,11 @@ export function parsear(log: string): Parseado {
             abrirTexto('texto', texto(j.text ?? p.text))
             break
           case 'tool_use':
-            if (j.name !== undefined) abrirTool(texto(j.tool_call_id), texto(j.name), argumentos(j.input), j.input)
+            if (j.name !== undefined) abrirTool(texto(j.tool_call_id ?? j.id ?? j.call_id), texto(j.name), argumentos(j.input), j.input)
             else abrirTool(texto(p.callID), texto(p.tool), argumentos(p.state?.input), p.state?.input) // OpenCode
             break
           case 'tool_result':
-            cerrarTool(texto(j.tool_call_id), texto(j.name), texto(j.output), Boolean(j.is_error), Number(j.duration_ms) || 0)
+            cerrarTool(texto(j.tool_call_id ?? j.id ?? j.call_id), texto(j.name ?? j.tool), texto(j.output), Boolean(j.is_error), Number(j.duration_ms) || 0)
             break
           case 'result': {
             const t = j.tokens

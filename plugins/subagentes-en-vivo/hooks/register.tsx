@@ -761,7 +761,7 @@ export const register: Register = on => {
       // cada vez que el agente añade un evento y el pliegue abierto saltaba a otro bloque o se cerraba.
       const clave =
         v.k === 'tool'
-          ? `${t.id}:T:${v.id || `${v.n}${v.a.slice(0, 60)}`}`
+          ? `${t.id}:T:${v.id || `${v.n}${v.a.slice(0, 60)}${v.ms}`}`
           : `${t.id}:${v.k === 'razon' ? 'z' : 'x'}:${v.t.slice(0, 40)}`
       const kb = `${base + i}`
       if (v.k === 'texto') {
@@ -806,7 +806,10 @@ export const register: Register = on => {
       const resto = lineas.length - mostrar.length
       const puntoColor = v.e ? 'error' : v.fin ? 'success' : 'claude'
       const punto = v.fin || frame % 12 < 6 ? '●' : '○'
-      const imgs = (v.o.match(IMAGEN) ?? []).slice(0, 3)
+      const imgs = [...new Set((v.o.match(IMAGEN) ?? []).map(m => m.trim()))].slice(0, 3)
+      // Un comando de varias líneas (heredoc) no cabe en la cabecera: ahí va la primera línea y el resto debajo.
+      const cmd = v.a.split('\n')
+      const cmdLargo = cmd.length > 1 || v.a.length > 70
       const dl = v.d ?? []
       const dmostrar = oculto ? [] : abierto ? dl.slice(0, LINEAS_EXPANDIDO) : dl.slice(0, 6)
       const dmas = dl.length - dmostrar.length
@@ -824,7 +827,7 @@ export const register: Register = on => {
             </Text>
             <Box flexShrink={1}>
               <Text mono wrap="truncate-end">
-                ({v.a})
+                ({cmd[0]?.trim()}{cmd.length > 1 ? ' …' : ''})
               </Text>
             </Box>
             {v.fin && v.ms > 0 ? (
@@ -833,11 +836,21 @@ export const register: Register = on => {
                 {(v.ms / 1000).toFixed(1).replace('.', ',')}s
               </Text>
             ) : null}
-            {lineas.length > 0 || dl.length > 0 || v.a.length > 70 ? (
+            {lineas.length > 0 || dl.length > 0 || cmdLargo ? (
+
               <Button key={`r-${kb}`} label={oculto ? ' ▸' : ' ▾'} onPress={() => alternar(`-${clave}`)} />
             ) : null}
           </Box>
-          {!oculto && abierto && v.a.length > 70 ? fila('  $ ', v.a, { dim: true }) : null}
+          {!oculto && cmdLargo ? (
+            <Box flexDirection="column">
+              {cmd.slice(0, abierto ? LINEAS_EXPANDIDO : 8).map((l, j) => fila(j === 0 ? '  $ ' : '    ', l, { dim: true }))}
+              {cmd.length > (abierto ? LINEAS_EXPANDIDO : 8) ? (
+                <Text mono dimColor>
+                  {'    '}… +{cmd.length - (abierto ? LINEAS_EXPANDIDO : 8)} líneas del comando
+                </Text>
+              ) : null}
+            </Box>
+          ) : null}
           {dl.length > 0 ? (
             <Box flexDirection="column">
               <Text mono dimColor>
@@ -891,7 +904,7 @@ export const register: Register = on => {
           )}
           {imgs.map(m => (
             <Text mono dimColor>
-              {'    '}🖼 {m.trim()}
+              {'    '}🖼 {m}
             </Text>
           ))}
         </Box>
