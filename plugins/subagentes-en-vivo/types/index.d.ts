@@ -33,10 +33,30 @@ export type Registro = { k: string; modelo: string; estado: string; seg: number;
 
 export type Plan = { p5: string; pw: string; fin5_ms: number; finw_ms: number; estado5: number; ts: number }
 
+/** Ficha de una ejecución de agente, guardada por proyecto; base de las estadísticas (.subagentes/fichas.json). */
+export type Ficha = {
+  id: string
+  modelo: string
+  cli: string
+  estado: string
+  /** Inicio y fin en ms (fin 0 = sigue en curso). */
+  ini: number
+  fin: number
+  seg: number
+  /** Tokens totales (reales si el CLI los informó, si no estimados) y su desglose. */
+  tok: number
+  real: boolean
+  ent: number
+  sal: number
+  eur: number
+  /** Herramientas usadas. */
+  acc: number
+}
+
 export type Reloj = { frame: number; ahora: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    'subagentes-en-vivo': { tareas: Shaped<Tarea[]>; foco: string; reloj: Reloj; plan: Shaped<Plan | null>; abiertos: string[]; razon: boolean; historial: Registro[]; cerrados: string[]; gasto: { sesion: number; proyecto: number } }
+    'subagentes-en-vivo': { tareas: Shaped<Tarea[]>; foco: string; reloj: Reloj; plan: Shaped<Plan | null>; abiertos: string[]; razon: boolean; historial: Registro[]; cerrados: string[]; gasto: { sesion: number; proyecto: number }; fichas: Ficha[] }
   }
 }

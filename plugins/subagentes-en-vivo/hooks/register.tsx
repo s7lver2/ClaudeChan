@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, RenderChildren } from 'claude-code'
 
-import type { Evento, Plan, Registro, Reloj, Tarea } from '../types'
+import type { Evento, Ficha, Plan, Registro, Reloj, Tarea } from '../types'
 import { alertas } from './alertas'
 import type { Alerta } from './alertas'
 import { ATASCO_MS, atascado, costeEur, segundos, tokensTotales } from './calculo'
@@ -33,6 +33,7 @@ const abiertos = atom({ plugin: 'subagentes-en-vivo', key: 'abiertos' } as const
 const cerrados = atom({ plugin: 'subagentes-en-vivo', key: 'cerrados' } as const, [] as string[])
 // Gasto en euros: de esta sesión de Claude y de todo el proyecto (guardado en disco, sobrevive a reinicios).
 const gasto = atom({ plugin: 'subagentes-en-vivo', key: 'gasto' } as const, { sesion: 0, proyecto: 0 })
+const fichas = atom({ plugin: 'subagentes-en-vivo', key: 'fichas' } as const, [] as Ficha[])
 const historial = atom({ plugin: 'subagentes-en-vivo', key: 'historial' } as const, [] as Registro[])
 const razon = atom({ plugin: 'subagentes-en-vivo', key: 'razon' } as const, true)
 const reloj = atom({ plugin: 'subagentes-en-vivo', key: 'reloj' } as const, {
@@ -110,8 +111,9 @@ export const register: Register = on => {
   // Libro de gasto del proyecto: "id:inicio_ms" -> euros (monótono). Se guarda en $.store bajo la raíz del proyecto.
   let raiz = ''
   let inicioSesion = 0
-  let libro: Record<string, number> | null = null
+  let libro: Record<string, Ficha> | null = null
   let libroSucio = false
+  let ultimasFichas = ''
   let ultimoGuardado = 0
   const baseSesion = new Map<string, number>()
 
@@ -211,8 +213,8 @@ export const register: Register = on => {
       // Gasto: lo de esta sesión (descontando lo que ya llevaba una tarea en curso al arrancar) y el del proyecto.
       if (libro === null) {
         try {
-          const g = await $.store.get(`gasto:${raiz}`)
-          libro = typeof g === 'string' ? (JSON.parse(g) as Record<string, number>) : {}
+          const g = await $.store.get(`fichas:${raiz}`)
+          libro = typeof g === 'string' ? (JSON.parse(g) as Record<string, Ficha>) : {}
         } catch {
           libro = {}
         }
@@ -224,8 +226,26 @@ export const register: Register = on => {
         const eur = costeEur(t)
         if (!baseSesion.has(k)) baseSesion.set(k, t.inicio_ms < inicioSesion ? eur : 0)
         sesionEur += eur - (baseSesion.get(k) ?? 0)
-        if (eur > (libro[k] ?? 0) + 1e-6) {
-          libro[k] = eur
+        const tk = tokensTotales(t)
+        const antes = libro[k]
+        const final = t.estado !== 'EN_CURSO' && t.estado !== 'EN_COLA'
+        const ficha: Ficha = {
+          id: t.id,
+          modelo: t.modelo,
+          cli: t.cli,
+          estado: t.estado,
+          ini: t.inicio_ms,
+          fin: t.fin_ms ?? 0,
+          seg: final ? segundos(t, ahoraSondeo) : (antes?.seg ?? 0),
+          tok: Math.max(antes?.tok ?? 0, tk.n),
+          real: tk.real,
+          ent: Math.max(antes?.ent ?? 0, t.entrada),
+          sal: Math.max(antes?.sal ?? 0, t.salida),
+          eur: Math.max(antes?.eur ?? 0, eur),
+          acc: Math.max(antes?.acc ?? 0, t.eventos.filter(v => v.k === 'tool').length),
+        }
+        if (JSON.stringify(antes) !== JSON.stringify(ficha)) {
+          libro[k] = ficha
           libroSucio = true
         }
       }
@@ -234,9 +254,21 @@ export const register: Register = on => {
       if (libroSucio && (ahoraSondeo - ultimoGuardado > 5000 || !nuevas.some(t => t.estado === 'EN_CURSO'))) {
         libroSucio = false
         ultimoGuardado = ahoraSondeo
-        await $.store.set(`gasto:${raiz}`, JSON.stringify(libro))
+        await $.store.set(`fichas:${raiz}`, JSON.stringify(libro))
+        // Copia legible para estadísticas fuera del panel. .subagentes/ ya está ignorado por git.
+        try {
+          await $.fs.write('.subagentes/fichas.json', JSON.stringify(Object.values(libro), null, 1))
+        } catch {
+          // sin permiso de escritura: queda el almacén
+        }
       }
-      const proyectoEur = Object.values(libro).reduce((n, v) => n + v, 0)
+      const proyectoEur = Object.values(libro).reduce((n, f) => n + f.eur, 0)
+      const listaFichas = Object.values(libro).sort((a, b) => a.ini - b.ini)
+      const firmaFichas = JSON.stringify(listaFichas)
+      if (firmaFichas !== ultimasFichas) {
+        ultimasFichas = firmaFichas
+        await update($, fichas, () => listaFichas)
+      }
       const prevGasto = await read($, gasto)
       if (Math.abs(prevGasto.sesion - sesionEur) > 1e-6 || Math.abs(prevGasto.proyecto - proyectoEur) > 1e-6) {
         await update($, gasto, () => ({ sesion: sesionEur, proyecto: proyectoEur }))
@@ -336,6 +368,7 @@ export const register: Register = on => {
     const { frame, ahora: ahoraReloj } = await read($, reloj)
     const cuota = await read($, plan)
     const dinero = await read($, gasto)
+    const todasFichas = await read($, fichas)
     const registros = await read($, historial)
     const ahora = ahoraReloj || (await $.clock.now())
 
@@ -551,34 +584,68 @@ export const register: Register = on => {
         </Box>
       )
 
-      // Línea de tiempo: una barra por agente sobre el tramo que cubre el lote.
-      const conInicio = lista.filter(x => x.inicio_ms > 0)
-      const t0 = conInicio.length > 0 ? Math.min(...conInicio.map(x => x.inicio_ms)) : ahora
-      const tramo = Math.max(1, ahora - t0)
-      const ANCHO = 40
-      const lineaTiempo =
-        conInicio.length > 0 ? (
+      // Gráfico: tokens por agente de todo el proyecto (también los ya cerrados). Barras horizontales ordenadas por
+      // consumo; con tokens reales se apilan entrada (▒) y salida (█), si no es una sola barra estimada.
+      const ANCHO = 28
+      const top = [...todasFichas].sort((x, y) => y.tok - x.tok).slice(0, 10)
+      const maxTok = Math.max(1, ...top.map(f => f.tok))
+      const hayReales = top.some(f => f.real && f.ent + f.sal > 0)
+      const porModeloTok = new Map<string, { tok: number; n: number; eur: number }>()
+      for (const f of todasFichas) {
+        const m = porModeloTok.get(f.modelo) ?? { tok: 0, n: 0, eur: 0 }
+        porModeloTok.set(f.modelo, { tok: m.tok + f.tok, n: m.n + 1, eur: m.eur + f.eur })
+      }
+      const grafico =
+        top.length > 0 ? (
           <Box flexDirection="column">
-            <Text mono bold>
-              Línea de tiempo
-            </Text>
-            {conInicio.map(x => {
-              const ini = Math.round(((x.inicio_ms - t0) / tramo) * ANCHO)
-              const largo = Math.max(1, Math.round((((x.fin_ms ?? ahora) - x.inicio_ms) / tramo) * ANCHO))
+            <Box justifyContent="space-between">
+              <Text mono bold>
+                Tokens por agente · proyecto
+              </Text>
+              {hayReales ? (
+                <Text mono dimColor>
+                  █ salida ▒ entrada
+                </Text>
+              ) : null}
+            </Box>
+            {top.map(f => {
+              const total = Math.max(1, Math.round((f.tok / maxTok) * ANCHO))
+              const apilada = f.real && f.ent + f.sal > 0
+              const sal = apilada ? Math.max(f.sal > 0 ? 1 : 0, Math.round((f.sal / (f.ent + f.sal)) * total)) : total
               return (
                 <Box>
                   <Text mono dimColor>
-                    {x.id.slice(0, 10).padEnd(11)}
+                    {f.id.slice(0, 12).padEnd(13)}
+                    {f.modelo.slice(0, 9).padEnd(10)}
                   </Text>
-                  <Text mono color={color(x.estado)}>
-                    {' '.repeat(ini)}
-                    {'█'.repeat(largo)}
+                  <Text mono color={color(f.estado)}>
+                    {'█'.repeat(sal)}
+                  </Text>
+                  <Text mono dimColor>
+                    {'▒'.repeat(Math.max(0, total - sal))}
+                    {' '.repeat(ANCHO - total)}
+                  </Text>
+                  <Text mono tabular>
+                    {' '}
+                    {fmtTok(f.tok, f.real).padStart(7)}
+                  </Text>
+                  <Text mono dimColor>
+                    {'  '}
+                    {fmtEur(f.eur)}
                   </Text>
                 </Box>
               )
             })}
+            {todasFichas.length > top.length ? (
+              <Text mono dimColor>
+                … y {todasFichas.length - top.length} agentes más con menos consumo
+              </Text>
+            ) : null}
             <Text mono dimColor>
-              {' '.repeat(11)}0 {'─'.repeat(ANCHO - 8)} {tiempo(Math.round(tramo / 1000))}
+              {[...porModeloTok.entries()]
+                .sort((x, y) => y[1].tok - x[1].tok)
+                .map(([m, v]) => `${m} ${fmtTok(v.tok, true)} (${v.n})`)
+                .join(' · ')}
             </Text>
           </Box>
         ) : null
@@ -675,7 +742,7 @@ export const register: Register = on => {
             {kv('Coste sesión', fmtEur(dinero.sesion), comparar(dinero.sesion))}
             {kv('Coste proyecto', fmtEur(dinero.proyecto), comparar(dinero.proyecto))}
           </Box>
-          {lineaTiempo}
+          {grafico}
           {ranking}
         </Box>,
       )
@@ -690,12 +757,28 @@ export const register: Register = on => {
     const tok = tokensTotales(t)
 
     const bloques = eventos.map((v: Evento, i: number) => {
-      const clave = `${t.id}:${base + i}`
+      // La clave del pliegue sale del contenido, no de la posición: con el historial acotado, la posición se desplaza
+      // cada vez que el agente añade un evento y el pliegue abierto saltaba a otro bloque o se cerraba.
+      const clave =
+        v.k === 'tool'
+          ? `${t.id}:T:${v.id || `${v.n}${v.a.slice(0, 60)}`}`
+          : `${t.id}:${v.k === 'razon' ? 'z' : 'x'}:${v.t.slice(0, 40)}`
+      const kb = `${base + i}`
       if (v.k === 'texto') {
         const lineas = v.t.replace(/\s+$/, '').split('\n')
+        const largo = lineas.length > 10
+        const plegado = largo && !(todos || desplegados.includes(clave))
+        const vistas = plegado ? lineas.slice(0, 8) : lineas
         return (
           <Box flexDirection="column">
-            {lineas.map((l, j) => fila(j === 0 ? '● ' : '  ', l))}
+            {vistas.map((l, j) => fila(j === 0 ? '● ' : '  ', l))}
+            {largo ? (
+              <Button
+                key={`t-${kb}`}
+                label={plegado ? `    … +${lineas.length - 8} líneas ▸ ver todo` : '    ▾ ver menos'}
+                onPress={() => alternar(clave)}
+              />
+            ) : null}
           </Box>
         )
       }
@@ -706,7 +789,7 @@ export const register: Register = on => {
         const cab = `∴ Pensamiento · ${lineas.length} ${lineas.length === 1 ? 'línea' : 'líneas'}${abiertaRazon ? ' ▾' : ' ▸ ver'}`
         return (
           <Box flexDirection="column">
-            <Button key={`z-${clave}`} label={cab} onPress={() => alternar(clave)} />
+            <Button key={`z-${kb}`} label={cab} onPress={() => alternar(clave)} />
             {abiertaRazon ? lineas.map(l => fila('  ┃ ', l, { dim: true, italic: true })) : null}
           </Box>
         )
@@ -746,10 +829,11 @@ export const register: Register = on => {
                 {(v.ms / 1000).toFixed(1).replace('.', ',')}s
               </Text>
             ) : null}
-            {lineas.length > 0 || dl.length > 0 ? (
-              <Button key={`r-${clave}`} label={abierto ? ' ▾' : ' ▸'} onPress={() => alternar(clave)} />
+            {lineas.length > 0 || dl.length > 0 || v.a.length > 70 ? (
+              <Button key={`r-${kb}`} label={abierto ? ' ▾' : ' ▸'} onPress={() => alternar(clave)} />
             ) : null}
           </Box>
+          {abierto && v.a.length > 70 ? fila('  $ ', v.a, { dim: true }) : null}
           {dl.length > 0 ? (
             <Box flexDirection="column">
               <Text mono dimColor>
@@ -787,12 +871,12 @@ export const register: Register = on => {
               {mostrar.map((l, j) => fila(j === 0 ? '  ⎿ ' : '    ', l, { dim: !v.e, c: v.e ? 'error' : undefined }))}
               {resto > 0 ? (
                 <Button
-                  key={`m-${clave}`}
+                  key={`m-${kb}`}
                   label={`    … +${resto} ${resto === 1 ? 'línea' : 'líneas'} ▸ ver todo`}
                   onPress={() => alternar(clave)}
                 />
               ) : abierto && lineas.length > LINEAS_COLAPSADO ? (
-                <Button key={`m-${clave}`} label="    ▾ ver menos" onPress={() => alternar(clave)} />
+                <Button key={`m-${kb}`} label="    ▾ ver menos" onPress={() => alternar(clave)} />
               ) : null}
             </Box>
           )}
