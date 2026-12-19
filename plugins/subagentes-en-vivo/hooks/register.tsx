@@ -15,13 +15,13 @@ const EVENTOS_RECIENTES = 40
 const BYTES_COLA = 262144
 const MS_FOTOGRAMA = 140
 const MAX_PROMPT = 1500
-const LINEAS_COLAPSADO = 12
+const LINEAS_COLAPSADO = 8
 const LINEAS_EXPANDIDO = 40
 
 // Cambia la etiqueta si cambian los campos de Tarea: rechaza lo que guardó una
 // versión anterior, que sobrevive a una recarga.
 const tareas = atom({ plugin: 'subagentes-en-vivo', key: 'tareas' } as const, [], {
-  shape: 'tareas-8',
+  shape: 'tareas-9',
 })
 const plan = atom({ plugin: 'subagentes-en-vivo', key: 'plan' } as const, null as Plan | null, {
   shape: 'plan-1',
@@ -198,6 +198,7 @@ export const register: Register = on => {
           (fila.pulso ? ahoraSondeo - fila.pulso > 30_000 : ahoraSondeo - act > 2 * ATASCO_MS)
         nuevas.push({
           id: fila.id,
+          cwd: fila.log.replace(/[\\/]\.subagentes[\\/].*$/, ''),
           modelo: fila.modelo,
           cli: fila.cli,
           estado: huerfana ? 'ABANDONADO' : fila.estado,
@@ -797,31 +798,73 @@ export const register: Register = on => {
     // ================= UN AGENTE =================
     const corriendo = t.estado === 'EN_CURSO'
     const verbo = VERBOS[Math.floor(frame / 40) % VERBOS.length] ?? 'Trabajando'
-    const todos = desplegados.includes('*')
+    // Estado global de los resultados: normal → expandido ("*") → comprimido ("-*") → normal. Cada paso borra las marcas sueltas.
+    const modo = desplegados.includes('*') ? 'abierto' : desplegados.includes('-*') ? 'cerrado' : 'normal'
+    const todos = modo === 'abierto'
+    const cicloModo = () => {
+      silencio = 6
+      return update($, abiertos, () => (modo === 'normal' ? ['*'] : modo === 'abierto' ? ['-*'] : []))
+    }
+    // La flecha de un bloque: lo pliega si se ve y lo abre si está plegado, sea cual sea el modo global.
+    const flecha = (clave: string, plegado: boolean) => {
+      silencio = 6
+      return update($, abiertos, l => {
+        const sin = l.filter(x => x !== clave && x !== `-${clave}`)
+        return plegado ? (modo === 'cerrado' ? [...sin, clave] : sin) : [...sin, `-${clave}`]
+      })
+    }
     const eventos = verTodo ? t.eventos : t.eventos.slice(-EVENTOS_RECIENTES)
     const base = t.eventos.length - eventos.length
     const tok = tokensTotales(t)
 
-    const bloques = eventos.map((v: Evento, i: number) => {
+    // Rutas cortas: se quita la carpeta de trabajo del agente (la suya, en las tres grafías que aparecen en los logs).
+    const fw = t.cwd.replace(/\\/g, '/')
+    const msys = fw.replace(/^([A-Za-z]):/, (_m, d: string) => `/${d.toLowerCase()}`)
+    const corto = (txt: string) => {
+      let o = txt
+      for (const raiz of [t.cwd, fw, msys]) if (raiz !== '') o = o.split(`${raiz}\\`).join('').split(`${raiz}/`).join('')
+      return o
+    }
+
+    // Varias ediciones seguidas del mismo fichero se juntan en una fila: «Update(llm.rs) ×3  +109 −57».
+    type Item = { v: Evento; i: number; n: number; ms: number; d: string[] }
+    const items: Item[] = []
+    eventos.forEach((v, i) => {
+      const ult = items[items.length - 1]
+      const u = ult?.v
+      if (ult && u && v.k === 'tool' && u.k === 'tool' && v.d && u.d && v.fin && u.fin && !v.e && !u.e && v.n === u.n && v.a === u.a) {
+        ult.n++
+        ult.ms += v.ms
+        ult.d = [...ult.d, ...v.d]
+      } else {
+        items.push({ v, i, n: 1, ms: v.k === 'tool' ? v.ms : 0, d: v.k === 'tool' ? (v.d ?? []) : [] })
+      }
+    })
+
+    const bloques = items.map((it, orden) => {
+      const v = it.v
+      const kb = `${base + it.i}`
       // La clave del pliegue sale del contenido, no de la posición: con el historial acotado, la posición se desplaza
       // cada vez que el agente añade un evento y el pliegue abierto saltaba a otro bloque o se cerraba.
       const clave =
         v.k === 'tool'
           ? `${t.id}:T:${v.id || `${v.n}${v.a.slice(0, 60)}${v.ms}`}`
-          : `${t.id}:${v.k === 'razon' ? 'z' : 'x'}:${v.t.slice(0, 40)}`
-      const kb = `${base + i}`
+          : `${t.id}:${v.k === 'razon' ? 'z' : 'x'}:${v.t.trim().slice(0, 40)}`
       if (v.k === 'texto') {
-        const lineas = v.t.replace(/\s+$/, '').split('\n')
+        const lineas = v.t.trim().split('\n')
+        if (lineas.length === 1 && lineas[0] === '') return null
         const largo = lineas.length > 10
         const plegado = largo && !(todos || desplegados.includes(clave))
         const vistas = plegado ? lineas.slice(0, 8) : lineas
         return (
-          <Box flexDirection="column">
+          <Box flexDirection="column" paddingTop={orden === 0 ? undefined : 'sm'}>
             {vistas.map((l, j) => fila(j === 0 ? '● ' : '  ', l))}
             {largo ? (
               <Button
                 key={`t-${kb}`}
-                label={plegado ? `    … +${lineas.length - 8} líneas ▸ ver todo` : '    ▾ ver menos'}
+                plain
+                dimColor
+                label={plegado ? `  … +${lineas.length - 8} líneas ▸` : '  ▾ menos'}
                 onPress={() => alternar(clave)}
               />
             ) : null}
@@ -830,37 +873,45 @@ export const register: Register = on => {
       }
 
       if (v.k === 'razon') {
-        const lineas = v.t.replace(/\s+$/, '').split('\n')
+        const lineas = v.t.trim().split('\n')
         // Con el razonamiento abierto por defecto, la cabecera lo pliega (marca "-clave"); si no, lo abre ("clave").
-        const porDefecto = verRazon || todos
-        const abiertaRazon = porDefecto ? !desplegados.includes(`-${clave}`) : desplegados.includes(clave)
-        const cab = `∴ Pensamiento · ${lineas.length} ${lineas.length === 1 ? 'línea' : 'líneas'}${abiertaRazon ? ' ▾' : ' ▸ ver'}`
+        const porDefecto = (verRazon || todos) && modo !== 'cerrado'
+        const abiertaRazon = porDefecto ? !desplegados.includes(`-${clave}`) : desplegados.includes(clave) && !desplegados.includes(`-${clave}`)
         return (
           <Box flexDirection="column">
-            <Button key={`z-${kb}`} label={cab} onPress={() => alternar(porDefecto ? `-${clave}` : clave)} />
+            <Button
+              key={`z-${kb}`}
+              plain
+              dimColor
+              label={`∴ Pensamiento · ${lineas.length} ${lineas.length === 1 ? 'línea' : 'líneas'} ${abiertaRazon ? '▾' : '▸'}`}
+              onPress={() => flecha(clave, !abiertaRazon)}
+            />
             {abiertaRazon ? lineas.map(l => fila('  ┃ ', l, { dim: true, italic: true })) : null}
           </Box>
         )
       }
 
-      // herramienta: cabecera, y debajo lo que devolvió
-      const abierto = todos || desplegados.includes(clave)
-      const lineas = v.o === '' ? [] : v.o.replace(/\s+$/, '').split('\n')
-      // La flecha de la cabecera oculta del todo el resultado; «ver todo» lo amplía. Son dos marcas distintas.
-      const oculto = desplegados.includes(`-${clave}`)
-      const mostrar = oculto ? [] : abierto ? lineas.slice(0, LINEAS_EXPANDIDO) : lineas.slice(0, LINEAS_COLAPSADO)
-      const resto = lineas.length - mostrar.length
+      // herramienta: una cabecera de una línea y, debajo, un resumen de lo que hizo o devolvió
+      const oculto = desplegados.includes(`-${clave}`) || (modo === 'cerrado' && !desplegados.includes(clave))
+      const args = corto(v.a)
+      const lineas = v.o === '' ? [] : corto(v.o).replace(/\s+$/, '').split('\n')
       const puntoColor = v.e ? 'error' : v.fin ? 'success' : 'claude'
       const punto = v.fin || frame % 12 < 6 ? '●' : '○'
       const imgs = [...new Set((v.o.match(IMAGEN) ?? []).map(m => m.trim()))].slice(0, 3)
-      // Un comando de varias líneas (heredoc) no cabe en la cabecera: ahí va la primera línea y el resto debajo.
-      const cmd = v.a.split('\n')
-      const cmdLargo = cmd.length > 1 || v.a.length > 70
-      const dl = v.d ?? []
-      const dmostrar = oculto ? [] : abierto ? dl.slice(0, LINEAS_EXPANDIDO) : dl.slice(0, 6)
-      const dmas = dl.length - dmostrar.length
+      const cmd = args.split('\n')
+      const cmdLargo = cmd.length > 1 || args.length > 90
+      const dl = it.d
       const anadidas = dl.filter(l => l.startsWith('+')).length
       const quitadas = dl.filter(l => l.startsWith('-')).length
+      // Los cambios y las salidas largas se ven al abrir; una salida corta (≤ 3 líneas) se ve siempre, sin botón.
+      const corta = dl.length === 0 && v.fin && lineas.length > 0 && lineas.length <= 3
+      const hayDetalle = dl.length > 0 || (!corta && lineas.length > 0) || cmdLargo
+      const plegado = oculto && hayDetalle
+      const abierto = !plegado && (modo === 'abierto' || desplegados.includes(clave))
+      const mostrar = abierto ? lineas.slice(0, LINEAS_EXPANDIDO) : lineas.slice(0, LINEAS_COLAPSADO)
+      const resto = lineas.length - mostrar.length
+      const dmostrar = abierto ? dl.slice(0, LINEAS_EXPANDIDO) : []
+      const duracion = it.ms > 0 && v.fin ? `${(it.ms / 1000).toFixed(1).replace('.', ',')}s` : ''
 
       return (
         <Box flexDirection="column">
@@ -876,33 +927,38 @@ export const register: Register = on => {
                 ({cmd[0]?.trim()}{cmd.length > 1 ? ' …' : ''})
               </Text>
             </Box>
-            {v.fin && v.ms > 0 ? (
-              <Text mono dimColor>
-                {'  '}
-                {(v.ms / 1000).toFixed(1).replace('.', ',')}s
-              </Text>
-            ) : null}
-            {lineas.length > 0 || dl.length > 0 || cmdLargo ? (
-
-              <Button key={`r-${kb}`} label={oculto ? ' ▸' : ' ▾'} onPress={() => alternar(`-${clave}`)} />
+            <Text mono dimColor>
+              {it.n > 1 ? ` ×${it.n}` : ''}
+              {duracion !== '' ? `  ${duracion}` : ''}
+            </Text>
+            {hayDetalle ? (
+              <Button key={`r-${kb}`} plain dimColor label={plegado ? ' ▸' : ' ▾'} onPress={() => flecha(clave, plegado)} />
             ) : null}
           </Box>
-          {!oculto && cmdLargo ? (
+          {abierto && cmdLargo ? (
             <Box flexDirection="column">
-              {cmd.slice(0, abierto ? LINEAS_EXPANDIDO : 8).map((l, j) => fila(j === 0 ? '  $ ' : '    ', l, { dim: true }))}
-              {cmd.length > (abierto ? LINEAS_EXPANDIDO : 8) ? (
-                <Text mono dimColor>
-                  {'    '}… +{cmd.length - (abierto ? LINEAS_EXPANDIDO : 8)} líneas del comando
-                </Text>
-              ) : null}
+              {cmd.slice(0, LINEAS_EXPANDIDO).map((l, j) => fila(j === 0 ? '  $ ' : '    ', l, { dim: true }))}
             </Box>
           ) : null}
           {dl.length > 0 ? (
             <Box flexDirection="column">
-              <Text mono dimColor>
-                {'  ⎿ '}
-                {v.fin ? 'Actualizado' : 'Actualizando'} +{anadidas} −{quitadas}
-              </Text>
+              <Box>
+                <Text mono dimColor>
+                  {'  ⎿ '}
+                </Text>
+                <Text mono color="diffAdded">
+                  +{anadidas}
+                </Text>
+                <Text mono color="diffRemoved">
+                  {' '}−{quitadas}
+                </Text>
+                {!v.fin ? (
+                  <Text mono dimColor>
+                    {' '}
+                    aplicando…
+                  </Text>
+                ) : null}
+              </Box>
               {dmostrar.map(l => (
                 <Text
                   mono
@@ -914,16 +970,16 @@ export const register: Register = on => {
                   {l}
                 </Text>
               ))}
-              {dmas > 0 ? (
+              {abierto && dl.length > dmostrar.length ? (
                 <Text mono dimColor>
-                  {'    '}… +{dmas} líneas
+                  {'    '}… +{dl.length - dmostrar.length} líneas
                 </Text>
               ) : null}
             </Box>
-          ) : oculto ? (
+          ) : plegado && v.fin && lineas.length > 0 ? (
             <Text mono dimColor>
               {'  ⎿ '}
-              {dl.length > 0 ? `${dl.length} líneas de cambios` : `${lineas.length} ${lineas.length === 1 ? 'línea' : 'líneas'}`} · ▸ para mostrar
+              {lineas.length} {lineas.length === 1 ? 'línea' : 'líneas'}
             </Text>
           ) : !v.fin ? (
             <Text mono dimColor>
@@ -940,11 +996,11 @@ export const register: Register = on => {
               {resto > 0 ? (
                 <Button
                   key={`m-${kb}`}
-                  label={`    … +${resto} ${resto === 1 ? 'línea' : 'líneas'} ▸ ver todo`}
+                  plain
+                  dimColor
+                  label={`    … +${resto} ${resto === 1 ? 'línea' : 'líneas'} ▸`}
                   onPress={() => alternar(clave)}
                 />
-              ) : abierto && lineas.length > LINEAS_COLAPSADO ? (
-                <Button key={`m-${kb}`} label="    ▾ ver menos" onPress={() => alternar(clave)} />
               ) : null}
             </Box>
           )}
@@ -993,8 +1049,8 @@ export const register: Register = on => {
           />
           <Button
             key="todo"
-            label={todos ? '▾ contraer resultados' : '▸ expandir resultados'}
-            onPress={() => alternar('*')}
+            label={modo === 'normal' ? '▸ expandir resultados' : modo === 'abierto' ? '▾ comprimir resultados' : '↺ restaurar resultados'}
+            onPress={cicloModo}
           />
           <Button
             key="historial"
@@ -1003,9 +1059,9 @@ export const register: Register = on => {
           />
         </Box>
 
-        <Box flexDirection="column" gap="sm" paddingTop="sm">
+        <Box flexDirection="column" paddingTop="sm">
           {t.prompt !== '' ? (
-            <Box flexDirection="column" backgroundColor="userMessageBackground" paddingX="sm">
+            <Box flexDirection="column" backgroundColor="userMessageBackground" paddingX="sm" marginBottom="sm">
               {t.prompt
                 .split('\n')
                 .slice(0, verTodo ? 60 : 4)

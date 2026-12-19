@@ -5,6 +5,8 @@ export type Evento =
 
 export type Tarea = {
   id: string
+  /** Carpeta de trabajo del agente, para acortar las rutas que muestra. */
+  cwd: string
   modelo: string
   cli: string
   /** EN_COLA, EN_CURSO, o el estado final: DONE, BLOCKED, TIMEOUT, ERROR_1... */
