@@ -1,6 +1,6 @@
 {
   "name": "subagentes-en-vivo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Panel junto al chat que muestra en directo lo que escriben los subagentes externos (Hermes / OpenCode) lanzados con lanzar.py",
   "types": "./types/index.d.ts"
 }

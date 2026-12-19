@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 AQUI = pathlib.Path(__file__).resolve().parent
 MODELOS = json.loads((AQUI / "modelos.json").read_text(encoding="utf-8"))
 MAX_EXTERNOS = 4
+EUR_POR_USD = float(os.environ.get("EUR_POR_USD", "0.92"))  # supuesto, ajústalo con la variable de entorno
 
 # Índice que lee el panel "subagentes-en-vivo" (un mod de Claude Desktop): se escribe
 # en .subagentes/vivo.json del directorio desde el que se ejecuta este script, que debe
@@ -56,7 +57,8 @@ def indice_iniciar(tareas):
     global _ruta_indice
     _ruta_indice = pathlib.Path.cwd() / ".subagentes" / "vivo.json"
     nuevas = [{"id": t["id"], "modelo": t["modelo"], "cli": t["cli"], "estado": "EN_COLA",
-               "inicio_ms": 0, "fin_ms": None, "log": ""} for t in tareas]
+               "inicio_ms": 0, "fin_ms": None, "log": "",
+               "precio": [*MODELOS[t["modelo"]].get("precio_usd_mtok", [0, 0]), EUR_POR_USD]} for t in tareas]
     with _candado:
         previo = _leer()["tareas"] if _ruta_indice.exists() else []
         ids = {t["id"] for t in nuevas}

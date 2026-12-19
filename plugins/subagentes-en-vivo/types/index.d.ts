@@ -10,6 +10,8 @@ export type Tarea = {
   prompt: string
   /** Tamaño del log en bytes, para estimar los tokens generados. */
   bytes: number
+  /** [USD/Mtok entrada, USD/Mtok salida, EUR por USD], de modelos.json. */
+  precio: [number, number, number]
   /** Líneas del log que son llamadas a herramientas / órdenes ejecutadas. */
   comandos: string[]
   lineas: string[]
