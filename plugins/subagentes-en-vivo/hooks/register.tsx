@@ -531,13 +531,39 @@ export const register: Register = on => {
       </Box>
     )
 
+    // Barra de nivel con cajas de fondo (no con caracteres): nítida y alineada en cualquier fuente.
+    const terminal = e.surface === 'terminal'
+    const nivel = (pct: number, ancho?: number) => (
+      <Box
+        {...(ancho !== undefined ? { width: ancho } : { flexGrow: 1 })}
+        minWidth={8}
+        backgroundColor={terminal ? 'userMessageBackground' : 'promptBorder'}
+        height={terminal ? 1 : 0.3}
+      >
+        <Box
+          width={`${Math.max(0, Math.min(100, Math.round(pct)))}%`}
+          height={terminal ? 1 : 0.3}
+          backgroundColor="claude"
+        />
+      </Box>
+    )
+
     const pie =
       cuota !== null ? (
-        <Text mono dimColor>
-          MiniMax · 5 h {barra(cuota.p5)} {cuota.p5} · semana {barra(cuota.pw)} {cuota.pw} · reinicia en{' '}
-          {reinicio(cuota.fin5_ms, ahora)}
-          {ahora - cuota.ts > 180_000 ? ` · hace ${Math.round((ahora - cuota.ts) / 60_000)} min` : ''}
-        </Text>
+        <Box alignItems="center" gap="sm" flexWrap="wrap">
+          <Text mono dimColor>
+            MiniMax · 5 h
+          </Text>
+          {nivel(parseFloat(cuota.p5) || 0, 14)}
+          <Text mono dimColor>
+            {cuota.p5} · semana
+          </Text>
+          {nivel(parseFloat(cuota.pw) || 0, 14)}
+          <Text mono dimColor>
+            {cuota.pw} · reinicia en {reinicio(cuota.fin5_ms, ahora)}
+            {ahora - cuota.ts > 180_000 ? ` · hace ${Math.round((ahora - cuota.ts) / 60_000)} min` : ''}
+          </Text>
+        </Box>
       ) : (
         <Text mono dimColor>
           MiniMax · sin datos del plan · `python lanzar.py cuota` los consulta (necesita la clave del plan)
@@ -615,7 +641,6 @@ export const register: Register = on => {
       // Gráfico: tokens por agente de todo el proyecto (también los ya cerrados). Una línea por agente con columnas
       // fijas — estado, nombre, barra, tokens, coste — para que todo quede alineado. La barra mide los tokens totales
       // frente al mayor consumidor; la pista tenue (░) marca la escala.
-      const ANCHO = 24
       const top = [...todasFichas].sort((x, y) => y.tok - x.tok).slice(0, 10)
       const maxTok = Math.max(1, ...top.map(f => f.tok))
       const porModeloTok = new Map<string, { tok: number; n: number }>()
@@ -634,29 +659,23 @@ export const register: Register = on => {
               ejecuciones del proyecto, de más a menos consumo · ~ = estimado
             </Text>
             {top.map(f => {
-              const largo = f.tok > 0 ? Math.max(1, Math.round((f.tok / maxTok) * ANCHO)) : 0
               const quien = variosModelos ? `${f.id.slice(0, 13)} · ${f.modelo.slice(0, 8)}` : f.id.slice(0, 22)
-              const detalle = f.real && f.ent + f.sal > 0 ? `  ↓${fmtTok(f.ent, true)} ↑${fmtTok(f.sal, true)}` : ''
+              const detalle = f.real && f.ent + f.sal > 0 ? `↓${fmtTok(f.ent, true)} ↑${fmtTok(f.sal, true)}` : ''
               return (
-                <Box>
+                <Box alignItems="center" gap="sm">
                   <Text mono color={color(f.estado)}>
-                    {glifo(f.estado, 0)}{' '}
+                    {glifo(f.estado, 0)}
                   </Text>
-                  <Text mono>{quien.padEnd(23)}</Text>
-                  <Text mono color="claude">
-                    {'█'.repeat(largo)}
-                  </Text>
-                  <Text mono dimColor>
-                    {'░'.repeat(ANCHO - largo)}
-                  </Text>
+                  <Text mono>{quien.padEnd(22)}</Text>
+                  {nivel((f.tok / maxTok) * 100)}
                   <Text mono bold>
-                    {' '}
                     {(f.tok > 0 ? fmtTok(f.tok, f.real) : '—').padStart(7)}
                   </Text>
                   <Text mono dimColor>
-                    {' '}
                     {fmtEur(f.eur).padStart(8)}
-                    {detalle}
+                  </Text>
+                  <Text mono dimColor>
+                    {detalle.padEnd(15)}
                   </Text>
                 </Box>
               )
@@ -717,7 +736,7 @@ export const register: Register = on => {
               const texto = [...x.eventos].reverse().find(v => v.k === 'texto')
               const que =
                 ultimo && ultimo.k === 'tool'
-                  ? `${ultimo.n}(${ultimo.a})`
+                  ? `${ultimo.n}(${ultimo.a.split('\n')[0]?.trim() ?? ''}${ultimo.a.includes('\n') ? ' …' : ''})`
                   : texto && texto.k === 'texto'
                     ? (texto.t.trim().split('\n')[0] ?? '')
                     : 'sin actividad aún'
