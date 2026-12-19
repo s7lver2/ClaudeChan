@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 AQUI = pathlib.Path(__file__).resolve().parent
@@ -81,6 +82,38 @@ def _guardar():
     temporal = _ruta_indice.with_suffix(".tmp")
     temporal.write_text(json.dumps(_indice, ensure_ascii=False), encoding="utf-8")
     os.replace(temporal, _ruta_indice)  # el panel nunca lee un archivo a medias
+
+
+CUOTA_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent"
+
+
+def cuota_minimax():
+    """Porcentaje usado del plan de MiniMax (ventana de 5 h y semanal), o None sin clave o sin red.
+    Necesita la clave del plan en MINIMAX_API_KEY; la API solo da porcentajes, no tokens absolutos."""
+    clave = os.environ.get("MINIMAX_API_KEY")
+    if not clave:
+        return None
+    try:
+        req = urllib.request.Request(CUOTA_URL, headers={"Authorization": f"Bearer {clave}"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            d = json.load(r)
+        m = d["model_remains"][0]
+        return {"p5": m["current_interval_used_percent"], "pw": m["current_weekly_used_percent"],
+                "fin5_ms": m["end_time"], "finw_ms": m["weekly_end_time"],
+                "estado5": m["current_interval_status"], "ts": int(time.time() * 1000)}
+    except Exception:
+        return None
+
+
+def cuota_vigilar(parar):
+    while not parar.is_set():
+        c = cuota_minimax()
+        if c is not None:
+            with _candado:
+                _indice["tareas"] = _leer()["tareas"]
+                _indice["plan"] = c
+                _guardar()
+        parar.wait(60)
 
 
 def orden(cli, modelo, mensaje, imagenes, auto):
@@ -215,8 +248,10 @@ def lote(args):
         if MODELOS[t["modelo"]]["lento"]:
             print(f"AVISO: {t['id']} usa {MODELOS[t['modelo']]['nombre']}, extremadamente lento.")
     print(f"{len(tareas)} tareas, máximo {MAX_EXTERNOS} en paralelo.", flush=True)
+    parar = threading.Event()
     if not args.simular:
         indice_iniciar(tareas)
+        threading.Thread(target=cuota_vigilar, args=(parar,), daemon=True).start()
     resultados = []
     with ThreadPoolExecutor(MAX_EXTERNOS) as grupo:
         futuros = {grupo.submit(ejecutar_tarea, t, archivo.parent, args.simular): t["id"] for t in tareas}
@@ -228,6 +263,7 @@ def lote(args):
                 indice_actualizar(r["id"], estado="ERROR_LANZADOR", fin_ms=int(time.time() * 1000))
             resultados.append(r)
             print(json.dumps(r, ensure_ascii=False), flush=True)
+    parar.set()
     if not args.simular:
         archivo.with_suffix(".resultados.json").write_text(
             json.dumps(resultados, ensure_ascii=False, indent=1), encoding="utf-8")

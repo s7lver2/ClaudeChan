@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Reloj, Tarea } from '../types'
+import type { Plan, Reloj, Tarea } from '../types'
 
 const PANE = 'subagentes'
 const INDICE = '.subagentes/vivo.json'
@@ -13,7 +13,10 @@ const MAX_PROMPT = 1500
 // Cambia la etiqueta si cambian los campos de Tarea: rechaza lo que guardó una
 // versión anterior, que sobrevive a una recarga.
 const tareas = atom({ plugin: 'subagentes-en-vivo', key: 'tareas' } as const, [], {
-  shape: 'tareas-3',
+  shape: 'tareas-4',
+})
+const plan = atom({ plugin: 'subagentes-en-vivo', key: 'plan' } as const, null as Plan | null, {
+  shape: 'plan-1',
 })
 const foco = atom({ plugin: 'subagentes-en-vivo', key: 'foco' } as const, '')
 const reloj = atom({ plugin: 'subagentes-en-vivo', key: 'reloj' } as const, {
@@ -30,6 +33,7 @@ type Fila = {
   fin_ms: number | null
   log: string
 }
+type Indice = { lote: number; tareas: Fila[]; plan?: Plan }
 
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g
 // Hermes marca cada herramienta con "┊"; OpenCode con "| Herramienta" o "$ orden".
@@ -86,6 +90,22 @@ function segundos(t: Tarea, ahora: number): number {
   return Math.max(0, Math.round(((t.fin_ms ?? ahora) - t.inicio_ms) / 1000))
 }
 
+// Estimación: ~4 caracteres por token, sobre el encargo y todo lo que el agente ha escrito.
+function tokens(t: Tarea): string {
+  const n = Math.round((t.bytes + t.prompt.length) / 4)
+  return n >= 1000 ? `~${(n / 1000).toFixed(1)}k` : `~${n}`
+}
+
+function barra(pct: string): string {
+  const n = Math.max(0, Math.min(10, Math.round(parseFloat(pct) / 10)))
+  return '█'.repeat(n) + '░'.repeat(10 - n)
+}
+
+function reinicio(ms: number, ahora: number): string {
+  const m = Math.max(0, Math.round((ms - ahora) / 60000))
+  return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` : `${m}m`
+}
+
 export const register: Register = on => {
   let lote = 0
   let ultimo = ''
@@ -101,7 +121,7 @@ export const register: Register = on => {
 
     // Lee el índice y los logs.
     $.clock.every(500, async () => {
-      let indice: { lote: number; tareas: Fila[] }
+      let indice: Indice
       try {
         indice = JSON.parse(await $.fs.read(INDICE))
       } catch {
@@ -111,8 +131,10 @@ export const register: Register = on => {
       const nuevas: Tarea[] = []
       for (const fila of indice.tareas) {
         let lineas: string[] = []
+        let bytes = 0
         try {
           const { size } = await $.fs.stat(fila.log)
+          bytes = size
           const desde = Math.max(0, size - BYTES_COLA)
           lineas = limpiar(await $.fs.read(fila.log, { offset: desde, length: size - desde }))
           // Cortar por bytes puede dejar a medias la primera línea.
@@ -137,6 +159,7 @@ export const register: Register = on => {
           inicio_ms: fila.inicio_ms,
           fin_ms: fila.fin_ms,
           prompt: prompts.get(fila.id) ?? '',
+          bytes,
           comandos: lineas.filter(l => ES_COMANDO.test(l)),
           lineas: lineas.slice(-LINEAS_GUARDADAS),
         })
@@ -147,6 +170,8 @@ export const register: Register = on => {
         ultimo = firma
         await update($, tareas, () => nuevas)
       }
+
+      await update($, plan, () => indice.plan ?? null)
 
       for (const t of nuevas) {
         const antes = estados.get(t.id)
@@ -189,6 +214,7 @@ export const register: Register = on => {
     const lista = await read($, tareas)
     const elegido = await read($, foco)
     const { frame, ahora } = await read($, reloj)
+    const cuota = await read($, plan)
 
     if (lista.length === 0) {
       return (
@@ -301,7 +327,7 @@ export const register: Register = on => {
               </Text>
               <Text mono dimColor>
                 {' '}
-                ({tiempo(segundos(t, ahora))} · ↓ {t.lineas.length} líneas · {t.comandos.length} acciones)
+                ({tiempo(segundos(t, ahora))} · ↓ {tokens(t)} tokens · {t.comandos.length} acciones)
               </Text>
             </Box>
           ) : (
@@ -311,7 +337,7 @@ export const register: Register = on => {
               </Text>
               <Text mono dimColor>
                 {' '}
-                ({tiempo(segundos(t, ahora))} · {t.comandos.length} acciones)
+                ({tiempo(segundos(t, ahora))} · {tokens(t)} tokens · {t.comandos.length} acciones)
               </Text>
             </Box>
           )}
@@ -327,6 +353,13 @@ export const register: Register = on => {
             {corriendo ? ' el subagente trabaja solo · esc no aplica' : ' sesión terminada'}
           </Text>
         </Box>
+
+        {cuota !== null ? (
+          <Text mono dimColor>
+            MiniMax · 5 h {barra(cuota.p5)} {cuota.p5} · semana {barra(cuota.pw)} {cuota.pw} · reinicia en{' '}
+            {reinicio(cuota.fin5_ms, ahora || cuota.ts)}
+          </Text>
+        ) : null}
 
         {/* barra de estado: el estado es glifo y peso, no color */}
         <Box justifyContent="space-between" alignItems="center" flexWrap="wrap">
