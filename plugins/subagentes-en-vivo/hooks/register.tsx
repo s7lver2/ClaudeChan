@@ -10,9 +10,9 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 const INDICE = '.subagentes/vivo.json'
-const EVENTOS_GUARDADOS = 100
-const EVENTOS_RECIENTES = 40
-const BYTES_COLA = 262144
+// Toda la conversación, hasta donde aguante: el log se lee entero (hasta 4 MiB) y se guardan hasta 2000 eventos.
+const EVENTOS_GUARDADOS = 2000
+const BYTES_COLA = 4 * 1024 * 1024
 const MS_FOTOGRAMA = 140
 const MAX_PROMPT = 1500
 const LINEAS_COLAPSADO = 8
@@ -279,7 +279,10 @@ export const register: Register = on => {
         await update($, gasto, () => ({ sesion: sesionEur, proyecto: proyectoEur }))
       }
 
-      const firma = JSON.stringify(nuevas)
+      // La firma no serializa los eventos (miles de líneas cada 500 ms): basta con lo que cambia cuando el log cambia.
+      const firma = nuevas
+        .map(x => `${x.id}|${x.estado}|${x.bytes}|${x.fin_ms}|${x.eventos.length}|${x.entrada}|${x.salida}|${x.prompt.length}`)
+        .join('\n')
       if (firma !== ultimo) {
         ultimo = firma
         await update($, tareas, () => nuevas)
@@ -813,7 +816,7 @@ export const register: Register = on => {
         return plegado ? (modo === 'cerrado' ? [...sin, clave] : sin) : [...sin, `-${clave}`]
       })
     }
-    const eventos = verTodo ? t.eventos : t.eventos.slice(-EVENTOS_RECIENTES)
+    const eventos = t.eventos
     const base = t.eventos.length - eventos.length
     const tok = tokensTotales(t)
 
@@ -1054,11 +1057,6 @@ export const register: Register = on => {
             key="todo"
             label={modo === 'normal' ? '▸ expandir resultados' : modo === 'abierto' ? '▾ comprimir resultados' : '↺ restaurar resultados'}
             onPress={cicloModo}
-          />
-          <Button
-            key="historial"
-            label={verTodo ? '▾ solo lo reciente' : '▸ historial completo'}
-            onPress={() => cambiar(verTodo ? t.id : `${t.id}!`)}
           />
         </Box>
 
