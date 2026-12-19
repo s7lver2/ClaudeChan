@@ -46,7 +46,7 @@ type Fila = {
   log: string
   precio?: [number, number, number]
 }
-type Indice = { lote: number; tareas: Fila[]; plan?: Plan }
+type Indice = { lote: number; tareas: Fila[]; plan?: Plan; lanzar?: string[] }
 
 const GIRO = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢']
 const VERBOS = ['Trabajando', 'Leyendo el repo', 'Pensando', 'Escribiendo', 'Probando']
@@ -98,6 +98,7 @@ export const register: Register = on => {
   const avisadas = new Set<string>()
   const registradas = new Set<string>()
   let cargado = false
+  let ultimoRefresco = 0
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -184,6 +185,17 @@ export const register: Register = on => {
         ultimo = firma
         await update($, tareas, () => nuevas)
       }
+      // Fuera de un lote nadie consulta el plan: se pide a lanzar.py cada pocos minutos.
+      const edadPlan = indice.plan ? ahoraSondeo - indice.plan.ts : Infinity
+      if (indice.lanzar && edadPlan > 180_000 && ahoraSondeo - ultimoRefresco > 120_000) {
+        ultimoRefresco = ahoraSondeo
+        try {
+          await $.process.run([indice.lanzar[0]!, indice.lanzar[1]!, 'cuota'])
+        } catch {
+          // sin permiso o sin clave: el pie lo dirá
+        }
+      }
+
       const fp = JSON.stringify(indice.plan ?? null)
       if (fp !== firmaPlan) {
         firmaPlan = fp
@@ -370,10 +382,11 @@ export const register: Register = on => {
         <Text mono dimColor>
           MiniMax · 5 h {barra(cuota.p5)} {cuota.p5} · semana {barra(cuota.pw)} {cuota.pw} · reinicia en{' '}
           {reinicio(cuota.fin5_ms, ahora)}
+          {ahora - cuota.ts > 180_000 ? ` · hace ${Math.round((ahora - cuota.ts) / 60_000)} min` : ''}
         </Text>
       ) : (
         <Text mono dimColor>
-          MiniMax · sin clave: ponla en MINIMAX_API_KEY o ~/.claudechan/minimax_key
+          MiniMax · sin datos del plan · `python lanzar.py cuota` los consulta (necesita la clave del plan)
         </Text>
       )
 

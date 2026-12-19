@@ -96,7 +96,7 @@ CUOTA_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent"
 
 def clave_minimax():
     """La clave del plan, buscada siempre fuera del repo: variable de entorno, ~/.claudechan/minimax_key,
-    o el .env que Hermes ya tiene. Nunca se escribe ni se imprime."""
+    el config.toml de claudussy o el .env que Hermes ya tiene. Nunca se escribe ni se imprime."""
     if os.environ.get("MINIMAX_API_KEY"):
         return os.environ["MINIMAX_API_KEY"].strip()
     propio = pathlib.Path.home() / ".claudechan" / "minimax_key"
@@ -105,6 +105,23 @@ def clave_minimax():
             return propio.read_text(encoding="utf-8").strip() or None
     except OSError:
         pass
+    # claudussy: [providers.minimax] key = "..." (o "env:NOMBRE") en su config.toml
+    for base in (os.environ.get("APPDATA"), str(pathlib.Path.home() / ".config")):
+        if not base:
+            continue
+        try:
+            seccion = False
+            for linea in (pathlib.Path(base) / "claudussy" / "config.toml").read_text(encoding="utf-8").splitlines():
+                t = linea.strip()
+                if t.startswith("["):
+                    seccion = t == "[providers.minimax]"
+                    continue
+                m = seccion and re.match(r'key\s*=\s*["\']?([^"\'#\s]+)', t)
+                if m:
+                    v = m.group(1)
+                    return (os.environ.get(v[4:]) if v.startswith("env:") else v) or None
+        except OSError:
+            continue
     hogares = [os.environ.get("HERMES_HOME"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "hermes"),
                str(pathlib.Path.home() / ".hermes")]
     for h in filter(None, hogares):
@@ -341,6 +358,23 @@ def lote(args):
     sys.exit(0 if all(r["estado"] in ("DONE", "DONE_WITH_CONCERNS", "SIMULADO") for r in resultados) else 1)
 
 
+def cuota(args):
+    """Consulta el plan de MiniMax una vez y lo deja en .subagentes/vivo.json para el panel."""
+    global _ruta_indice
+    _ruta_indice = pathlib.Path.cwd() / ".subagentes" / "vivo.json"
+    if clave_minimax() is None:
+        sys.exit("sin clave: define MINIMAX_API_KEY, ~/.claudechan/minimax_key, o usa la de claudussy/Hermes")
+    c = cuota_minimax()
+    if c is None:
+        sys.exit("la clave no sirvió para consultar el plan (¿es la clave del plan M Plan?)")
+    with _candado:
+        previo = _leer()
+        _indice.update(previo)
+        _indice["plan"] = c
+        _guardar()
+    print(f"5 h: {c['p5']} · semana: {c['pw']}")
+
+
 def vision(args):
     """Comprueba que el modelo ve imágenes de verdad y no las ignora en silencio."""
     from PIL import Image, ImageDraw
@@ -373,6 +407,7 @@ def main():
     a.add_argument("--simular", action="store_true", help="prepara todo y muestra las órdenes sin lanzar")
     a.add_argument("--solo", help="ids separados por comas: relanza solo esas tareas")
     a.set_defaults(f=lote)
+    sub.add_parser("cuota").set_defaults(f=cuota)
     b = sub.add_parser("vision")
     b.add_argument("--cli", required=True, choices=["hermes", "opencode"])
     b.add_argument("--modelo", required=True, choices=list(MODELOS))
