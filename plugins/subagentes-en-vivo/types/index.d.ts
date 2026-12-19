@@ -1,3 +1,8 @@
+export type Evento =
+  | { k: 'texto'; t: string }
+  | { k: 'razon'; t: string }
+  | { k: 'tool'; id: string; n: string; a: string; o: string; e: boolean; ms: number; fin: boolean }
+
 export type Tarea = {
   id: string
   modelo: string
@@ -12,9 +17,12 @@ export type Tarea = {
   bytes: number
   /** [USD/Mtok entrada, USD/Mtok salida, EUR por USD], de modelos.json. */
   precio: [number, number, number]
-  /** Líneas del log que son llamadas a herramientas / órdenes ejecutadas. */
-  comandos: string[]
-  lineas: string[]
+  /** La conversación: texto, razonamiento y herramientas con lo que devolvieron. */
+  eventos: Evento[]
+  /** Tokens que informó el CLI (0 si no los informa). */
+  entrada: number
+  salida: number
+  imagenes: string[]
 }
 
 /** Consumo del plan de MiniMax según lanzar.py (solo porcentajes). */
@@ -24,6 +32,6 @@ export type Reloj = { frame: number; ahora: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    'subagentes-en-vivo': { tareas: Shaped<Tarea[]>; foco: string; reloj: Reloj; plan: Shaped<Plan | null> }
+    'subagentes-en-vivo': { tareas: Shaped<Tarea[]>; foco: string; reloj: Reloj; plan: Shaped<Plan | null>; abiertos: string[]; razon: boolean }
   }
 }

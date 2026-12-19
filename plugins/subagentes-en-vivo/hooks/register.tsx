@@ -1,24 +1,32 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, RenderChildren } from 'claude-code'
 
-import type { Plan, Reloj, Tarea } from '../types'
+import type { Evento, Plan, Reloj, Tarea } from '../types'
+import { parsear } from './parse'
+import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 const INDICE = '.subagentes/vivo.json'
-const LINEAS_GUARDADAS = 400
-const BYTES_COLA = 65536
+const EVENTOS_GUARDADOS = 200
+const EVENTOS_RECIENTES = 40
+const BYTES_COLA = 262144
 const MS_FOTOGRAMA = 80
 const MAX_PROMPT = 1500
+const LINEAS_COLAPSADO = 3
+const LINEAS_EXPANDIDO = 120
 
 // Cambia la etiqueta si cambian los campos de Tarea: rechaza lo que guardó una
 // versión anterior, que sobrevive a una recarga.
 const tareas = atom({ plugin: 'subagentes-en-vivo', key: 'tareas' } as const, [], {
-  shape: 'tareas-5',
+  shape: 'tareas-6',
 })
 const plan = atom({ plugin: 'subagentes-en-vivo', key: 'plan' } as const, null as Plan | null, {
   shape: 'plan-1',
 })
 const foco = atom({ plugin: 'subagentes-en-vivo', key: 'foco' } as const, '')
+// Claves "id:n" de los resultados desplegados; "*" los despliega todos.
+const abiertos = atom({ plugin: 'subagentes-en-vivo', key: 'abiertos' } as const, [] as string[])
+const razon = atom({ plugin: 'subagentes-en-vivo', key: 'razon' } as const, false)
 const reloj = atom({ plugin: 'subagentes-en-vivo', key: 'reloj' } as const, {
   frame: 0,
   ahora: 0,
@@ -36,35 +44,10 @@ type Fila = {
 }
 type Indice = { lote: number; tareas: Fila[]; plan?: Plan }
 
-const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g
-// Hermes marca cada herramienta con "┊"; OpenCode con "| Herramienta" o "$ orden".
-const ES_COMANDO = /^\s*(┊|\$ |\| |→ |⚙)/
-const ES_PENSAMIENTO = /^\s*(💭|🧠|Reasoning|Thinking|<think)/i
-
-function limpiar(texto: string): string[] {
-  return texto
-    .replace(ANSI, '')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map(l => l.trimEnd())
-    .filter(l => l.length > 0)
-    .map(l => (l.length > 2000 ? l.slice(0, 2000) + '…' : l))
-}
-
 const GIRO = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
-const ONDA = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█', '▇', '▆', '▅', '▄', '▃', '▂']
-
-function icono(estado: string, frame = 0): string {
-  if (estado === 'EN_COLA') return '·'
-  if (estado === 'EN_CURSO') return GIRO[Math.floor(frame / 1) % GIRO.length] ?? '▶'
-  if (estado === 'DONE') return '✓'
-  if (estado === 'DONE_WITH_CONCERNS') return '!'
-  return '✗'
-}
-
 const VERBOS = ['Trabajando', 'Leyendo el repo', 'Pensando', 'Escribiendo', 'Probando']
 
-// Monocromo: el estado se lee por el glifo.  ● trabaja  ○ en cola  ✓ hecho  ! dudas  ▲ bloqueado  ✗ falló
+// El estado se lee por el glifo: ● trabaja · ○ en cola · ✓ hecho · ! dudas · ▲ bloqueado · ✗ falló
 function glifo(estado: string, frame = 0): string {
   if (estado === 'EN_COLA') return '○'
   if (estado === 'EN_CURSO') return GIRO[frame % GIRO.length] ?? '●'
@@ -91,12 +74,6 @@ function segundos(t: Tarea, ahora: number): number {
   return Math.max(0, Math.round(((t.fin_ms ?? ahora) - t.inicio_ms) / 1000))
 }
 
-// Estimación: ~4 caracteres por token, sobre el encargo y todo lo que el agente ha escrito.
-function tokens(t: Tarea): string {
-  const n = Math.round((t.bytes + t.prompt.length) / 4)
-  return n >= 1000 ? `~${(n / 1000).toFixed(1)}k` : `~${n}`
-}
-
 function barra(pct: string): string {
   const n = Math.max(0, Math.min(10, Math.round(parseFloat(pct) / 10)))
   return '█'.repeat(n) + '░'.repeat(10 - n)
@@ -113,6 +90,7 @@ export const register: Register = on => {
   let animando = false
   const estados = new Map<string, string>()
   const prompts = new Map<string, string>()
+  const cache = new Map<string, { size: number; p: Parseado }>()
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -131,17 +109,24 @@ export const register: Register = on => {
 
       const nuevas: Tarea[] = []
       for (const fila of indice.tareas) {
-        let lineas: string[] = []
-        let bytes = 0
+        let size = 0
         try {
-          const { size } = await $.fs.stat(fila.log)
-          bytes = size
-          const desde = Math.max(0, size - BYTES_COLA)
-          lineas = limpiar(await $.fs.read(fila.log, { offset: desde, length: size - desde }))
-          // Cortar por bytes puede dejar a medias la primera línea.
-          if (desde > 0) lineas = lineas.slice(1)
+          size = (await $.fs.stat(fila.log)).size
         } catch {
-          lineas = []
+          size = 0
+        }
+        // Solo se vuelve a leer y a interpretar el log si ha crecido.
+        let hit = cache.get(fila.id)
+        if (!hit || hit.size !== size) {
+          let crudo = ''
+          if (size > 0) {
+            const desde = Math.max(0, size - BYTES_COLA)
+            crudo = await $.fs.read(fila.log, { offset: desde, length: size - desde })
+            // Cortar por bytes puede dejar a medias la primera línea.
+            if (desde > 0) crudo = crudo.slice(crudo.indexOf('\n') + 1)
+          }
+          hit = { size, p: parsear(crudo) }
+          cache.set(fila.id, hit)
         }
         // El encargo, como primer mensaje de la conversación. Se lee una vez.
         if (!prompts.has(fila.id) && fila.log) {
@@ -160,10 +145,12 @@ export const register: Register = on => {
           inicio_ms: fila.inicio_ms,
           fin_ms: fila.fin_ms,
           prompt: prompts.get(fila.id) ?? '',
-          bytes,
+          bytes: size,
           precio: fila.precio ?? [0, 0, 0.92],
-          comandos: lineas.filter(l => ES_COMANDO.test(l)),
-          lineas: lineas.slice(-LINEAS_GUARDADAS),
+          eventos: hit.p.eventos.slice(-EVENTOS_GUARDADOS),
+          entrada: hit.p.entrada,
+          salida: hit.p.salida,
+          imagenes: hit.p.imagenes,
         })
       }
 
@@ -172,7 +159,6 @@ export const register: Register = on => {
         ultimo = firma
         await update($, tareas, () => nuevas)
       }
-
       await update($, plan, () => indice.plan ?? null)
 
       for (const t of nuevas) {
@@ -184,9 +170,7 @@ export const register: Register = on => {
       }
       const vivos = nuevas.filter(t => t.estado === 'EN_CURSO').length
       animando = vivos > 0
-      $.ui.status(
-        vivos > 0 ? `Subagentes: ${vivos} en curso de ${nuevas.length}` : undefined,
-      )
+      $.ui.status(vivos > 0 ? `Subagentes: ${vivos} en curso de ${nuevas.length}` : undefined)
 
       // Un lote nuevo abre el panel solo, una vez.
       if (indice.lote !== lote) {
@@ -215,6 +199,8 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const lista = await read($, tareas)
     const elegido = await read($, foco)
+    const desplegados = await read($, abiertos)
+    const verRazon = await read($, razon)
     const { frame, ahora: ahoraReloj } = await read($, reloj)
     const cuota = await read($, plan)
     const ahora = ahoraReloj || (await $.clock.now())
@@ -245,53 +231,49 @@ export const register: Register = on => {
     const vivos = lista.filter(t => t.estado === 'EN_CURSO').length
     const hechos = lista.filter(t => t.estado === 'DONE' || t.estado === 'DONE_WITH_CONCERNS').length
     const fallos = lista.filter(t => color(t.estado) === 'error').length
-    const idElegido = elegido.replace(/!$/, '')
-    const t = lista.find(x => x.id === idElegido)
     const verTodo = elegido.endsWith('!')
+    const t = lista.find(x => x.id === elegido.replace(/!$/, ''))
+    const totalEur = lista.reduce((n, x) => n + costeEur(x), 0)
+    const totalTok = lista.reduce((n, x) => n + tokensTotales(x).n, 0)
+    const hayEstimado = lista.some(x => !tokensTotales(x).real)
 
-    // ---- pestañas
+    const cambiar = (id: string) => update($, foco, () => id)
+    const alternar = (clave: string) =>
+      update($, abiertos, l => (l.includes(clave) ? l.filter(x => x !== clave) : [...l, clave]))
+
+    // ---- cabecera y pestañas
+    const cabecera = (
+      <Box justifyContent="space-between" alignItems="center">
+        <Box gap="sm" alignItems="center">
+          <Text mono bold>
+            Subagentes
+          </Text>
+          {vivos > 0 ? (
+            <Text mono color="claude">
+              {glifo('EN_CURSO', frame)}
+            </Text>
+          ) : null}
+        </Box>
+        <Text mono dimColor>
+          ▶ {vivos} · ✓ {hechos} · ✗ {fallos} · {fmtTok(totalTok, !hayEstimado)} tokens · {fmtEur(totalEur)}
+        </Text>
+      </Box>
+    )
+
     const pestanas = (
       <Box gap="sm" flexWrap="wrap" alignItems="center">
         <Button
           key="resumen"
-          label={t === undefined ? '[ ▦ Resumen ]' : '  ▦ Resumen  '}
-          onPress={() => update($, foco, () => '')}
+          label={t === undefined ? '[ Resumen ]' : '  Resumen  '}
+          onPress={() => cambiar('')}
         />
         {lista.map(x => (
           <Button
             key={x.id}
-            label={x.id === t?.id ? `[ ${glifo(x.estado, frame)} ${x.id} ]` : `  ${glifo(x.estado, frame)} ${x.id}  `}
-            onPress={() => update($, foco, () => x.id)}
+            label={`${x.id === t?.id ? '[' : ' '} ${glifo(x.estado, frame)} ${x.id} ${x.id === t?.id ? ']' : ' '}`}
+            onPress={() => cambiar(x.id)}
           />
         ))}
-      </Box>
-    )
-
-    // ---- cabecera
-    const hoy = new Date(ahora).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' })
-    const cabecera = (
-      <Box justifyContent="space-between" alignItems="center">
-        <Box gap="sm">
-          <Text mono bold color="claude">
-            ▌
-          </Text>
-          <Box flexDirection="column">
-            <Text mono dimColor>
-              SUBAGENTES
-            </Text>
-            <Text mono bold>
-              EN VIVO {vivos > 0 ? glifo('EN_CURSO', frame) : ''}
-            </Text>
-          </Box>
-        </Box>
-        <Box flexDirection="column" alignItems="flex-end">
-          <Text mono color="claude">
-            {hoy.toUpperCase()}
-          </Text>
-          <Text mono dimColor>
-            ▶ {vivos} · ✓ {hechos} · ✗ {fallos}
-          </Text>
-        </Box>
       </Box>
     )
 
@@ -307,53 +289,65 @@ export const register: Register = on => {
         </Text>
       )
 
-    const envolver = (hijos: RenderChildren) => (
+    const marco = (hijos: RenderChildren) => (
       <Box flexDirection="column" padding="sm">
-        <Box flexDirection="column" gap="sm" padding="md" borderStyle="round" borderDimColor>
+        <Box flexDirection="column" gap="sm" paddingX="md" paddingY="sm" borderStyle="round" borderDimColor>
           {cabecera}
           {pestanas}
-          {hijos}
+          <Box flexDirection="column" gap="sm" paddingTop="sm">
+            {hijos}
+          </Box>
           {pie}
         </Box>
       </Box>
     )
 
-    // ---- resumen estilo "wrapped"
+    // Una fila con sangría francesa: marca fija a la izquierda, texto que se parte a su lado.
+    const fila = (
+      marca: string,
+      cuerpo: string,
+      o: { dim?: boolean; bold?: boolean; italic?: boolean; c?: 'error' | 'success' | 'claude' } = {},
+    ) => (
+      <Box>
+        <Text mono dimColor={o.dim} color={o.c}>
+          {marca}
+        </Text>
+        <Box flexGrow={1} flexShrink={1}>
+          <Text mono wrap="wrap" dimColor={o.dim} bold={o.bold} italic={o.italic} color={o.c}>
+            {cuerpo}
+          </Text>
+        </Box>
+      </Box>
+    )
+
+    // ================= RESUMEN =================
     if (t === undefined) {
-      const acciones = lista.flatMap(x => x.comandos)
+      const acciones = lista.flatMap(x => x.eventos.filter(v => v.k === 'tool'))
       const cuenta = new Map<string, number>()
-      for (const c of acciones) cuenta.set(herramienta(c), (cuenta.get(herramienta(c)) ?? 0) + 1)
-      const orden = [...cuenta.entries()].sort((a, b) => b[1] - a[1])
-      const mvp = orden[0]
-      const ficheros = acciones.filter(c => ES_ESCRITURA.test(herramienta(c))).length
-      const ejecuciones = acciones.filter(c => ES_EJECUCION.test(herramienta(c))).length
-      const tests = acciones.filter(c => ES_EJECUCION.test(herramienta(c)) && ES_TEST.test(c)).length
-      const tokensTotal = lista.reduce((n, x) => n + tokensN(x), 0)
-      const eur = lista.reduce((n, x) => n + costeEur(x), 0)
+      for (const a of acciones) cuenta.set(a.n, (cuenta.get(a.n) ?? 0) + 1)
+      const mvp = [...cuenta.entries()].sort((a, b) => b[1] - a[1])[0]
+      const ficheros = acciones.filter(a => ES_ESCRITURA.test(a.n)).length
+      const ejecuciones = acciones.filter(a => ES_EJECUCION.test(a.n)).length
+      const tests = acciones.filter(a => ES_EJECUCION.test(a.n) && ES_TEST.test(a.a)).length
+      const imagenes = lista.reduce((n, x) => n + x.imagenes.length, 0)
       const durMax = lista.reduce((m, x) => (segundos(x, ahora) > segundos(m, ahora) ? x : m), lista[0]!)
       const durTotal = Math.max(...lista.map(x => segundos(x, ahora)))
-      const equiv = comparar(eur)
 
-      const ficha = (
-        etiqueta: string,
-        valor: string,
-        sub: string,
-        acento: 'text' | 'claude' | 'suggestion',
-      ) => (
+      const ficha = (etiqueta: string, valor: string, sub: string, acento = false) => (
         <Box
           flexDirection="column"
           justifyContent="space-between"
           gap="sm"
           padding="sm"
           borderStyle="round"
-          borderColor={acento}
+          borderDimColor
           flexGrow={1}
           minWidth={16}
         >
           <Text mono dimColor size="caption">
             {etiqueta}
           </Text>
-          <Text mono bold size="title" color={acento}>
+          <Text mono bold size="title" color={acento ? 'claude' : undefined}>
             {valor}
           </Text>
           <Text mono dimColor size="caption" wrap="truncate-end">
@@ -362,63 +356,172 @@ export const register: Register = on => {
         </Box>
       )
 
-      return envolver(
-        <Box flexDirection="column" gap="sm">
-          <Box gap="sm" flexWrap="wrap">
-            {ficha('DURACIÓN', tiempo(durTotal), `${lista.length} subagentes`, 'text')}
-            {ficha('ACCIONES', String(acciones.length), `${cuenta.size} herramientas distintas`, 'suggestion')}
-            {ficha('MVP', (mvp?.[0] ?? '—').toUpperCase(), mvp ? `usada ${mvp[1]} veces` : 'sin acciones aún', 'claude')}
-            {ficha('FICHEROS', String(ficheros), ficheros === 0 ? 'sesión de solo lectura' : 'ediciones y escrituras', 'suggestion')}
+      return marco(
+        <Box flexDirection="column" gap="md">
+          <Box flexDirection="column" gap="xs">
+            <Text mono dimColor size="caption">
+              AGENTES
+            </Text>
+            {lista.map(x => {
+              const ultimo = [...x.eventos].reverse().find(v => v.k === 'tool')
+              const texto = [...x.eventos].reverse().find(v => v.k === 'texto')
+              const que =
+                ultimo && ultimo.k === 'tool'
+                  ? `${ultimo.n} ${ultimo.a}`
+                  : texto && texto.k === 'texto'
+                    ? (texto.t.trim().split('\n')[0] ?? '')
+                    : 'sin actividad aún'
+              const tk = tokensTotales(x)
+              return (
+                <Box flexDirection="column">
+                  <Box justifyContent="space-between" alignItems="center">
+                    <Box gap="sm">
+                      <Text mono bold color={color(x.estado)}>
+                        {glifo(x.estado, frame)}
+                      </Text>
+                      <Text mono bold>
+                        {x.id}
+                      </Text>
+                      <Text mono dimColor>
+                        {x.modelo} · {x.cli}
+                      </Text>
+                    </Box>
+                    <Box gap="md" alignItems="center">
+                      <Text mono dimColor tabular>
+                        {tiempo(segundos(x, ahora))} · {fmtTok(tk.n, tk.real)} tok · {fmtEur(costeEur(x))}
+                      </Text>
+                      <Button key={`abrir-${x.id}`} label="abrir ▸" onPress={() => cambiar(x.id)} />
+                    </Box>
+                  </Box>
+                  <Text mono dimColor wrap="truncate-end">
+                    {'  ⎿ '}
+                    {que}
+                  </Text>
+                </Box>
+              )
+            })}
           </Box>
-          <Box gap="sm" flexWrap="wrap">
-            {ficha('EJECUCIONES', String(ejecuciones), `${tests} de tests`, 'text')}
-            {ficha('TOKENS', fmtTok(tokensTotal), 'estimados, sobre el log', 'claude')}
-            {ficha('TURNO MÁS LARGO', tiempo(segundos(durMax, ahora)), durMax.id, 'text')}
-            {ficha('COSTE', fmtEur(eur), equiv, 'claude')}
+          <Box flexDirection="column" gap="sm">
+            <Text mono dimColor size="caption">
+              RESUMEN
+            </Text>
+            <Box gap="sm" flexWrap="wrap">
+              {ficha('DURACIÓN', tiempo(durTotal), `${lista.length} subagentes`)}
+              {ficha('ACCIONES', String(acciones.length), `${cuenta.size} herramientas distintas`)}
+              {ficha('MVP', (mvp?.[0] ?? '—').toUpperCase(), mvp ? `usada ${mvp[1]} veces` : 'sin acciones aún', true)}
+              {ficha('FICHEROS', String(ficheros), ficheros === 0 ? 'solo lectura' : 'ediciones y escrituras')}
+            </Box>
+            <Box gap="sm" flexWrap="wrap">
+              {ficha('EJECUCIONES', String(ejecuciones), `${tests} de tests`)}
+              {ficha('TOKENS', fmtTok(totalTok, !hayEstimado), hayEstimado ? 'parte estimados' : 'informados por el CLI')}
+              {ficha('MÁS LARGO', tiempo(segundos(durMax, ahora)), `${durMax.id} · ${imagenes} imágenes`)}
+              {ficha('COSTE', fmtEur(totalEur), comparar(totalEur), true)}
+            </Box>
           </Box>
         </Box>,
       )
     }
 
-    // ---- conversación de un subagente, dentro de la caja
+    // ================= UN AGENTE =================
     const corriendo = t.estado === 'EN_CURSO'
-    const filas = Math.max(8, (e.viewport?.rows ?? 30) - 18)
-    const visibles = verTodo ? t.lineas : t.lineas.slice(-filas)
-    const oculto = t.lineas.length - visibles.length
     const verbo = VERBOS[Math.floor(frame / 40) % VERBOS.length] ?? 'Trabajando'
+    const todos = desplegados.includes('*')
+    const eventos = verTodo ? t.eventos : t.eventos.slice(-EVENTOS_RECIENTES)
+    const base = t.eventos.length - eventos.length
+    const tok = tokensTotales(t)
 
-    // Una fila con sangría francesa: marca fija a la izquierda, texto que se parte a su lado.
-    const fila = (marca: string, cuerpo: string, opts: { dim?: boolean; bold?: boolean; italic?: boolean } = {}) => (
-      <Box>
-        <Text mono dimColor={opts.dim}>
-          {marca}
-        </Text>
-        <Box flexGrow={1} flexShrink={1}>
-          <Text mono wrap="wrap" dimColor={opts.dim} bold={opts.bold} italic={opts.italic}>
-            {cuerpo}
-          </Text>
+    const bloques = eventos.map((v: Evento, i: number) => {
+      const clave = `${t.id}:${base + i}`
+      if (v.k === 'texto') {
+        const lineas = v.t.replace(/\s+$/, '').split('\n')
+        return (
+          <Box flexDirection="column">
+            {lineas.map((l, j) => fila(j === 0 ? '● ' : '  ', l))}
+          </Box>
+        )
+      }
+
+      if (v.k === 'razon') {
+        const lineas = v.t.replace(/\s+$/, '').split('\n')
+        if (!verRazon) {
+          return (
+            <Text mono dimColor italic>
+              {'∴ '}Pensamiento oculto · {lineas.length} {lineas.length === 1 ? 'línea' : 'líneas'}
+            </Text>
+          )
+        }
+        return (
+          <Box flexDirection="column">
+            <Text mono dimColor italic bold>
+              {'∴ '}Pensando
+            </Text>
+            {lineas.map(l => fila('  ┃ ', l, { dim: true, italic: true }))}
+          </Box>
+        )
+      }
+
+      // herramienta: cabecera, y debajo lo que devolvió
+      const abierto = todos || desplegados.includes(clave)
+      const lineas = v.o === '' ? [] : v.o.replace(/\s+$/, '').split('\n')
+      const mostrar = abierto ? lineas.slice(0, LINEAS_EXPANDIDO) : lineas.slice(0, LINEAS_COLAPSADO)
+      const resto = lineas.length - mostrar.length
+      const puntoColor = v.e ? 'error' : v.fin ? 'success' : 'claude'
+      const punto = v.fin || frame % 12 < 6 ? '●' : '○'
+      const imgs = (v.o.match(IMAGEN) ?? []).slice(0, 3)
+
+      return (
+        <Box flexDirection="column">
+          <Box alignItems="center" gap="sm">
+            <Text mono color={puntoColor}>
+              {punto}
+            </Text>
+            <Text mono bold>
+              {nombreBonito(v.n)}
+            </Text>
+            <Box flexShrink={1}>
+              <Text mono dimColor wrap="truncate-end">
+                ({v.a})
+              </Text>
+            </Box>
+            {v.fin && v.ms > 0 ? (
+              <Text mono dimColor>
+                {(v.ms / 1000).toFixed(1).replace('.', ',')}s
+              </Text>
+            ) : null}
+            {lineas.length > 0 ? (
+              <Button key={`r-${clave}`} label={abierto ? '▾' : '▸'} onPress={() => alternar(clave)} />
+            ) : null}
+          </Box>
+          {!v.fin ? (
+            <Text mono dimColor>
+              {'  ⎿ '}ejecutando…
+            </Text>
+          ) : lineas.length === 0 ? (
+            <Text mono dimColor>
+              {'  ⎿ '}(sin salida)
+            </Text>
+          ) : (
+            <Box flexDirection="column">
+              {mostrar.map((l, j) => fila(j === 0 ? '  ⎿ ' : '    ', l, { dim: !v.e, c: v.e ? 'error' : undefined }))}
+              {resto > 0 ? (
+                <Text mono dimColor>
+                  {'    '}… +{resto} {resto === 1 ? 'línea' : 'líneas'}
+                </Text>
+              ) : null}
+            </Box>
+          )}
+          {imgs.map(m => (
+            <Text mono dimColor>
+              {'    '}🖼 {m.trim()}
+            </Text>
+          ))}
         </Box>
-      </Box>
-    )
-
-    let nuevoParrafo = true
-    const conversacion = visibles.map(l => {
-      if (ES_COMANDO.test(l)) {
-        nuevoParrafo = true
-        return fila('  ⎿ ', l.replace(/^\s*┊\s*/, ''), { bold: true })
-      }
-      if (ES_PENSAMIENTO.test(l)) {
-        nuevoParrafo = false
-        return fila('  ∴ ', l.replace(ES_PENSAMIENTO, '').trim() || l, { dim: true, italic: true })
-      }
-      const marca = nuevoParrafo ? '● ' : '  '
-      nuevoParrafo = false
-      return fila(marca, l)
+      )
     })
 
-    return envolver(
+    return marco(
       <Box flexDirection="column" gap="sm">
-        <Box justifyContent="space-between">
+        <Box justifyContent="space-between" alignItems="center">
           <Text mono bold color={color(t.estado)}>
             {glifo(t.estado, frame)} {t.id} · {t.estado}
           </Text>
@@ -427,71 +530,83 @@ export const register: Register = on => {
           </Text>
         </Box>
 
-        <Box flexDirection="column" padding="sm" borderStyle="single" borderDimColor>
-          {t.prompt !== '' ? (
-            <Box flexDirection="column" backgroundColor="userMessageBackground" paddingX="sm" marginBottom="sm">
-              {t.prompt
-                .split('\n')
-                .slice(0, verTodo ? 60 : 5)
-                .map((l, i) => fila(i === 0 ? '> ' : '  ', l))}
-            </Box>
-          ) : null}
-          {oculto > 0 ? (
-            <Text mono dimColor>
-              {'  '}⋮ {oculto} líneas anteriores
-            </Text>
-          ) : null}
-          {conversacion}
-          <Box marginTop="sm">
-            <Text mono bold>
-              {glifo(t.estado, frame)}{' '}
-              {corriendo ? `${verbo}…` : t.estado}
-            </Text>
-            <Text mono dimColor>
-              {' '}
-              ({tiempo(segundos(t, ahora))} · ↓ {fmtTok(tokensN(t))} tokens · {t.comandos.length} acciones)
-            </Text>
-            {corriendo ? <Text mono>{frame % 14 < 7 ? ' ▍' : '  '}</Text> : null}
-          </Box>
-        </Box>
-
-        <Box justifyContent="flex-end">
+        <Box gap="sm" flexWrap="wrap">
+          <Button
+            key="razon"
+            label={verRazon ? '∴ razonamiento: visible' : '∴ razonamiento: oculto'}
+            onPress={() => update($, razon, v => !v)}
+          />
+          <Button
+            key="todo"
+            label={todos ? '▾ contraer resultados' : '▸ expandir resultados'}
+            onPress={() => alternar('*')}
+          />
           <Button
             key="historial"
             label={verTodo ? '▾ solo lo reciente' : '▸ historial completo'}
-            onPress={() => update($, foco, () => (verTodo ? t.id : `${t.id}!`))}
+            onPress={() => cambiar(verTodo ? t.id : `${t.id}!`)}
           />
+        </Box>
+
+        <Box flexDirection="column" gap="sm" paddingTop="sm">
+          {t.prompt !== '' ? (
+            <Box flexDirection="column" backgroundColor="userMessageBackground" paddingX="sm">
+              {t.prompt
+                .split('\n')
+                .slice(0, verTodo ? 60 : 4)
+                .map((l, i) => fila(i === 0 ? '> ' : '  ', l))}
+            </Box>
+          ) : null}
+          {base > 0 ? (
+            <Text mono dimColor>
+              ⋮ {base} eventos anteriores
+            </Text>
+          ) : null}
+          {bloques}
+          <Box>
+            <Text mono bold color={corriendo ? 'claude' : color(t.estado)}>
+              {glifo(t.estado, frame)} {corriendo ? `${verbo}…` : t.estado}
+            </Text>
+            <Text mono dimColor>
+              {' '}
+              ({tiempo(segundos(t, ahora))} · ↓ {fmtTok(tok.n, tok.real)} tokens ·{' '}
+              {t.eventos.filter(v => v.k === 'tool').length} acciones)
+            </Text>
+            {corriendo ? <Text mono>{frame % 14 < 7 ? ' ▍' : '  '}</Text> : null}
+          </Box>
         </Box>
       </Box>,
     )
   })
 }
 
+const IMAGEN = /[\w@%+=:,.\\/~-]+\.(?:png|jpe?g|gif|webp|bmp)\b/gi
 const ES_ESCRITURA = /^(patch|write|edit|ed|create|apply|multiedit)/i
 const ES_EJECUCION = /^(bash|terminal|shell|run|exec|sh)/i
 const ES_TEST = /test|pytest|jest|vitest|cargo test|npm t/i
 
-// Nombre de la herramienta de una línea de acción: "┊ 💻 terminal ls" → terminal, "$ ls" → bash, "| Bash x" → Bash.
-function herramienta(l: string): string {
-  const s = l.trim()
-  if (s.startsWith('$ ')) return 'bash'
-  const sin = s.replace(/^(┊|\||→|⚙)\s*/, '').replace(/^[^\p{L}\p{N}$]+/u, '')
-  return sin.split(/\s+/)[0]?.replace(/[^\p{L}\p{N}_-]/gu, '') || 'acción'
+function nombreBonito(n: string): string {
+  return n.charAt(0).toUpperCase() + n.slice(1)
 }
 
-function tokensN(t: Tarea): number {
-  return Math.round((t.bytes + t.prompt.length) / 4)
+// Tokens del CLI si los informó; si no, una estimación (~4 caracteres por token) sobre el encargo y el log.
+function tokensTotales(t: Tarea): { n: number; real: boolean } {
+  if (t.entrada + t.salida > 0) return { n: t.entrada + t.salida, real: true }
+  return { n: Math.round((t.bytes + t.prompt.length) / 4), real: false }
 }
 
-function fmtTok(n: number): string {
-  return n >= 1_000_000 ? `~${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `~${(n / 1000).toFixed(1)}k` : `~${n}`
+function fmtTok(n: number, real: boolean): string {
+  const p = real ? '' : '~'
+  return n >= 1_000_000 ? `${p}${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${p}${(n / 1000).toFixed(1)}k` : `${p}${n}`
 }
 
-// Coste mínimo: el encargo cuenta como entrada y lo que escribió el agente como salida.
+// Con tokens informados el coste es exacto; si no, el encargo cuenta como entrada y el log como salida.
 function costeEur(t: Tarea): number {
-  const [entrada, salida, eurPorUsd] = t.precio
-  const usd = ((t.prompt.length / 4) * entrada + (t.bytes / 4) * salida) / 1e6
-  return usd * eurPorUsd
+  const [pIn, pOut, eurPorUsd] = t.precio
+  const real = t.entrada + t.salida > 0
+  const entrada = real ? t.entrada : t.prompt.length / 4
+  const salida = real ? t.salida : t.bytes / 4
+  return ((entrada * pIn + salida * pOut) / 1e6) * eurPorUsd
 }
 
 function fmtEur(eur: number): string {

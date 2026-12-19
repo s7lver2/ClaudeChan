@@ -1,0 +1,175 @@
+// Convierte el log de un subagente en eventos de conversación.
+// Entiende JSONL de `hermes chat --format stream-json` y de `opencode run --format json`
+// (este último según su documentación pública, sin probar aquí) y, si no es JSON, el texto
+// que imprime el CLI normal.
+
+import type { Evento } from '../types'
+
+export type Parseado = {
+  eventos: Evento[]
+  /** Tokens reales si el CLI los informó; 0 si no. */
+  entrada: number
+  salida: number
+  imagenes: string[]
+}
+
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g
+const ES_COMANDO = /^\s*(┊|\$ |\| |→ |⚙)/
+const ES_PENSAMIENTO = /^\s*(💭|🧠|Reasoning|Thinking|<think)/i
+const IMAGEN = /[\w@%+=:,.\\/~ -]+\.(?:png|jpe?g|gif|webp|bmp)\b/gi
+const MAX_SALIDA = 4000
+
+function recortar(s: string): string {
+  return s.length > MAX_SALIDA ? s.slice(0, MAX_SALIDA) + '\n…' : s
+}
+
+// Un resumen de una línea de los argumentos de una herramienta.
+function argumentos(entrada: unknown): string {
+  if (entrada === null || entrada === undefined) return ''
+  if (typeof entrada === 'string') return entrada
+  if (typeof entrada === 'object') {
+    const o = entrada as Record<string, unknown>
+    for (const k of ['command', 'cmd', 'path', 'file_path', 'filePath', 'url', 'query', 'pattern']) {
+      const v = o[k]
+      if (typeof v === 'string' && v !== '') return v
+    }
+    const j = JSON.stringify(entrada)
+    return j.length > 160 ? j.slice(0, 160) + '…' : j
+  }
+  return String(entrada)
+}
+
+function texto(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (v === null || v === undefined) return ''
+  return JSON.stringify(v)
+}
+
+// Nombre de la herramienta en una línea de texto: "┊ 💻 terminal ls" → terminal, "$ ls" → bash.
+function nombreDeLinea(l: string): string {
+  const s = l.trim()
+  if (s.startsWith('$ ')) return 'bash'
+  const sin = s.replace(/^(┊|\||→|⚙)\s*/, '').replace(/^[^\p{L}\p{N}$]+/u, '')
+  return sin.split(/\s+/)[0]?.replace(/[^\p{L}\p{N}_-]/gu, '') || 'acción'
+}
+
+export function parsear(log: string): Parseado {
+  const eventos: Evento[] = []
+  const pendientes = new Map<string, Extract<Evento, { k: 'tool' }>>()
+  const sinId: Extract<Evento, { k: 'tool' }>[] = []
+  let entrada = 0
+  let salida = 0
+  let pasosEntrada = 0
+  let pasosSalida = 0
+  const imagenes = new Set<string>()
+
+  const abrirTexto = (clase: 'texto' | 'razon', delta: string) => {
+    const ultimo = eventos[eventos.length - 1]
+    if (ultimo && ultimo.k === clase) ultimo.t += delta
+    else eventos.push({ k: clase, t: delta })
+  }
+  const abrirTool = (id: string, n: string, a: string) => {
+    const ev: Extract<Evento, { k: 'tool' }> = { k: 'tool', id, n, a, o: '', e: false, ms: 0, fin: false }
+    eventos.push(ev)
+    if (id !== '') pendientes.set(id, ev)
+    else sinId.push(ev)
+  }
+  const cerrarTool = (id: string, n: string, salida: string, error: boolean, ms: number) => {
+    let ev = id !== '' ? pendientes.get(id) : undefined
+    if (!ev) {
+      const i = sinId.findIndex(x => x.n === n && !x.fin)
+      if (i >= 0) ev = sinId.splice(i, 1)[0]
+    }
+    if (!ev) {
+      abrirTool(id, n, '')
+      ev = eventos[eventos.length - 1] as Extract<Evento, { k: 'tool' }>
+    }
+    ev.o = recortar(salida)
+    ev.e = error
+    ev.ms = ms
+    ev.fin = true
+    for (const m of ev.o.match(IMAGEN) ?? []) imagenes.add(m.trim())
+  }
+
+  for (const cruda of log.replace(ANSI, '').split('\n')) {
+    const linea = cruda.replace(/\r/g, '').trimEnd()
+    if (linea === '') continue
+
+    if (linea.startsWith('{')) {
+      let j: Record<string, any> | undefined
+      try {
+        j = JSON.parse(linea)
+      } catch {
+        j = undefined
+      }
+      if (j && typeof j.type === 'string') {
+        const p = (j.part ?? {}) as Record<string, any>
+        switch (j.type) {
+          // ---- Hermes
+          case 'text':
+            abrirTexto('texto', texto(j.text ?? p.text))
+            break
+          case 'tool_use':
+            if (j.name !== undefined) abrirTool(texto(j.tool_call_id), texto(j.name), argumentos(j.input))
+            else abrirTool(texto(p.callID), texto(p.tool), argumentos(p.state?.input)) // OpenCode
+            break
+          case 'tool_result':
+            cerrarTool(texto(j.tool_call_id), texto(j.name), texto(j.output), Boolean(j.is_error), Number(j.duration_ms) || 0)
+            break
+          case 'result': {
+            const t = j.tokens
+            if (t && typeof t === 'object') {
+              entrada = Number(t.input) || 0
+              salida = Number(t.output) || 0
+              if (entrada === 0 && salida === 0) salida = Number(t.total) || 0
+            }
+            break
+          }
+          // ---- OpenCode
+          case 'reasoning':
+            abrirTexto('razon', texto(p.text ?? j.text))
+            break
+          case 'tool': {
+            const est = (p.state ?? {}) as Record<string, any>
+            const id = texto(p.callID)
+            if (!pendientes.has(id)) abrirTool(id, texto(p.tool), argumentos(est.input))
+            if (est.status === 'completed' || est.status === 'error') {
+              const ms = est.time?.end && est.time?.start ? Number(est.time.end) - Number(est.time.start) : 0
+              cerrarTool(id, texto(p.tool), texto(est.output ?? est.error), est.status === 'error', ms)
+            }
+            break
+          }
+          case 'step_finish': {
+            const t = p.tokens
+            if (t && typeof t === 'object') {
+              pasosEntrada += Number(t.input) || 0
+              pasosSalida += (Number(t.output) || 0) + (Number(t.reasoning) || 0)
+            }
+            break
+          }
+          default:
+            break // system/init y demás: no son conversación
+        }
+        continue
+      }
+    }
+
+    // ---- texto plano (CLI sin formato JSON)
+    if (ES_COMANDO.test(linea)) {
+      const a = linea.replace(/^\s*┊\s*/, '')
+      const ev: Extract<Evento, { k: 'tool' }> = { k: 'tool', id: '', n: nombreDeLinea(linea), a, o: '', e: false, ms: 0, fin: true }
+      eventos.push(ev)
+    } else if (ES_PENSAMIENTO.test(linea)) {
+      abrirTexto('razon', linea.replace(ES_PENSAMIENTO, '').trim() + '\n')
+    } else {
+      abrirTexto('texto', linea + '\n')
+    }
+  }
+
+  return {
+    eventos,
+    entrada: entrada || pasosEntrada,
+    salida: salida || pasosSalida,
+    imagenes: [...imagenes],
+  }
+}

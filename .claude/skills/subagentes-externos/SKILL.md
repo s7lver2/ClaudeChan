@@ -104,7 +104,7 @@ Lo que escribe cada subagente va a `<cwd de la tarea>/.subagentes/<id>/salida.lo
 - **Con el mod `subagentes-en-vivo`** (Claude Desktop): el panel "Subagentes" se abre solo al lanzar un lote. Muestra el estado, el modelo, el tiempo y las últimas líneas de cada agente, con botones para ver uno entero. `/subagentes` lo reabre. Avisa con un toast cuando termina cada tarea.
 - **Sin el mod:** `tail -f .subagentes/<id>/salida.log` (o `Get-Content -Wait` en PowerShell).
 
-Hermes se lanza sin `-Q` para que el log incluya sus llamadas a herramientas; con `-Q` solo se vería la respuesta final.
+Hermes se lanza con `--format stream-json` y OpenCode con `--format json`: `salida.log` es entonces JSONL (texto, herramientas con su resultado, tokens reales) y el panel lo convierte en conversación. `tail -f` seguirá funcionando, pero verás JSON crudo.
 
 ## 5. Revisar mockups frame a frame
 

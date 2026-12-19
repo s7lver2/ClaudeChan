@@ -122,16 +122,17 @@ def orden(cli, modelo, mensaje, imagenes, auto):
     conf = MODELOS[modelo][cli]
     ejecutable = shutil.which(cli) or cli
     if cli == "hermes":
-        # Sin -Q: con él Hermes oculta las llamadas a herramientas y en el panel en vivo
-        # solo se vería la respuesta final. Fuera de un terminal ya responde y sale solo.
-        o = [ejecutable, "chat", "--provider", conf["provider"], "-m", conf["model"], "-q", mensaje]
+        # stream-json: una línea JSON por evento (texto, herramienta y su resultado, tokens reales).
+        # El panel en vivo lo convierte en conversación; sin él habría que adivinar sobre texto plano.
+        o = [ejecutable, "chat", "--provider", conf["provider"], "-m", conf["model"], "-q", mensaje,
+             "--format", "stream-json"]
         if imagenes:
             o += ["--image", str(imagenes[0])]  # hermes admite una; el resto las abre el agente
         if auto:
             o.append("--yolo")
     else:
         # El mensaje va antes de --file para que no se interprete como otro archivo.
-        o = [ejecutable, "run", mensaje, "--model", conf["model"]]
+        o = [ejecutable, "run", mensaje, "--model", conf["model"], "--format", "json"]
         for imagen in imagenes:
             o += ["--file", str(imagen)]
         if auto:
