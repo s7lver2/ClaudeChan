@@ -367,9 +367,9 @@ export const register: Register = on => {
         silencio--
         return
       }
-      // En la pestaña de un agente el árbol es enorme: solo late cada ~2 s (reloj y giro), para que los clics no
+      // En la pestaña de un agente el árbol es enorme: late cada ~0,5 s (reloj y giro), para que los clics no
       // compitan con un dibujo pesado. En el Resumen, que es ligero, la animación va fluida.
-      if ((await read($, foco)) !== '' && ++latido % 8 !== 0) return
+      if ((await read($, foco)) !== '' && ++latido % 2 !== 0) return
       const ahora = await $.clock.now()
       await update($, reloj, r => ({ frame: r.frame + 1, ahora }))
     })
