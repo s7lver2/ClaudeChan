@@ -57,6 +57,6 @@ export type Reloj = { frame: number; ahora: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    'subagentes-en-vivo': { tareas: Shaped<Tarea[]>; foco: string; reloj: Reloj; plan: Shaped<Plan | null>; abiertos: string[]; razon: boolean; historial: Registro[]; cerrados: string[]; gasto: { sesion: number; proyecto: number }; fichas: Ficha[] }
+    'subagentes-en-vivo': { tareas: Shaped<Tarea[]>; foco: string; reloj: Reloj; plan: Shaped<Plan | null>; abiertos: string[]; razon: boolean; historial: Registro[]; cerrados: string[]; gasto: { sesion: number; proyecto: number }; fichas: Ficha[]; seguir: boolean }
   }
 }

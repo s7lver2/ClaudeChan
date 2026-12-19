@@ -34,6 +34,8 @@ const cerrados = atom({ plugin: 'subagentes-en-vivo', key: 'cerrados' } as const
 // Gasto en euros: de esta sesión de Claude y de todo el proyecto (guardado en disco, sobrevive a reinicios).
 const gasto = atom({ plugin: 'subagentes-en-vivo', key: 'gasto' } as const, { sesion: 0, proyecto: 0 })
 const fichas = atom({ plugin: 'subagentes-en-vivo', key: 'fichas' } as const, [] as Ficha[])
+// Seguir el final de la conversación. En Desktop el plugin no se entera de que subes con la rueda, así que lo decide este botón.
+const seguir = atom({ plugin: 'subagentes-en-vivo', key: 'seguir' } as const, true)
 const historial = atom({ plugin: 'subagentes-en-vivo', key: 'historial' } as const, [] as Registro[])
 const razon = atom({ plugin: 'subagentes-en-vivo', key: 'razon' } as const, true)
 const reloj = atom({ plugin: 'subagentes-en-vivo', key: 'reloj' } as const, {
@@ -108,9 +110,7 @@ export const register: Register = on => {
   let ultimoRefresco = 0
   // Tras pulsar un botón la animación calla unos fotogramas: así el redibujado del clic no hace cola con el del giro.
   let silencio = 0
-  // Seguir el final de la conversación mientras no subas a mano: `pegado` lo marca la rueda/teclas del usuario,
-  // `pendiente` cuenta fotogramas hasta bajar (deja que la tabla nueva se dibuje antes de medir el final).
-  let pegado = true
+  // `pendiente` cuenta fotogramas hasta bajar al final (deja que lo nuevo se dibuje antes de medir).
   let pendiente = 0
   // Libro de gasto del proyecto: "id:inicio_ms" -> euros (monótono). Se guarda en $.store bajo la raíz del proyecto.
   let raiz = ''
@@ -346,7 +346,7 @@ export const register: Register = on => {
     $.clock.every(200, async () => {
       if (pendiente === 0) return
       if (--pendiente > 0) return
-      if (!pegado || (await read($, foco)) === '') return
+      if (!(await read($, seguir)) || (await read($, foco)) === '') return
       try {
         await $.ui.scroll({ in: PANE, to: 'end' })
       } catch {
@@ -368,9 +368,12 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // La rueda o las teclas del usuario deciden si se sigue el final: abajo del todo = seguir, arriba = quieto.
-  on('ui.scroll', { requestId: PANE }, ($, e, next) => {
-    if (e.origin.kind === 'person') pegado = e.offset >= e.contentRows - e.bodyRows - 1
+  // En el terminal el plugin sí oye la rueda: arriba = deja de seguir, abajo del todo = vuelve a seguir.
+  on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
+    if (e.origin.kind === 'person') {
+      const abajo = e.offset >= e.contentRows - e.bodyRows - 1
+      if (abajo !== (await read($, seguir))) await update($, seguir, () => abajo)
+    }
     return next(e)
   })
 
@@ -388,6 +391,7 @@ export const register: Register = on => {
     const elegido = await read($, foco)
     const desplegados = await read($, abiertos)
     const verRazon = await read($, razon)
+    const siguiendo = await read($, seguir)
     const { frame, ahora: ahoraReloj } = await read($, reloj)
     const cuota = await read($, plan)
     const dinero = await read($, gasto)
@@ -466,8 +470,7 @@ export const register: Register = on => {
     }
     const cambiar = (id: string) => {
       silencio = 6
-      pegado = true // al abrir una pestaña se empieza por lo último
-      pendiente = 3
+      pendiente = 3 // al abrir una pestaña se empieza por lo último
       return update($, foco, () => id)
     }
     const alternar = (clave: string) => {
@@ -959,6 +962,15 @@ export const register: Register = on => {
             onPress={() => {
               silencio = 6
               void update($, razon, v => !v)
+            }}
+          />
+          <Button
+            key="seguir"
+            label={siguiendo ? '⤓ siguiendo el final' : '⤒ quieto (pulsa para seguir)'}
+            onPress={() => {
+              silencio = 6
+              pendiente = 3
+              void update($, seguir, v => !v)
             }}
           />
           <Button
