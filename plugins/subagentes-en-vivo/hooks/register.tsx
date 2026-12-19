@@ -112,6 +112,7 @@ export const register: Register = on => {
   let silencio = 0
   // `pendiente` cuenta fotogramas hasta bajar al final (deja que lo nuevo se dibuje antes de medir).
   let pendiente = 0
+  let latido = 0
   let enTerminal = false // lo fija el dibujo del panel: el evento de scroll no dice en qué superficie está
   // Libro de gasto del proyecto: "id:inicio_ms" -> euros (monótono). Se guarda en $.store bajo la raíz del proyecto.
   let raiz = ''
@@ -366,6 +367,9 @@ export const register: Register = on => {
         silencio--
         return
       }
+      // En la pestaña de un agente el árbol es enorme: solo late cada ~2 s (reloj y giro), para que los clics no
+      // compitan con un dibujo pesado. En el Resumen, que es ligero, la animación va fluida.
+      if ((await read($, foco)) !== '' && ++latido % 8 !== 0) return
       const ahora = await $.clock.now()
       await update($, reloj, r => ({ frame: r.frame + 1, ahora }))
     })
@@ -407,8 +411,8 @@ export const register: Register = on => {
         read($, historial),
       ])
     const lista = todas.filter(x => !cerr.includes(`${x.id}:${x.inicio_ms}`))
-    const { frame, ahora: ahoraReloj } = reloj0
-    const ahora = ahoraReloj || (await $.clock.now())
+    const { frame } = reloj0
+    const ahora = await $.clock.now()
 
     if (lista.length === 0) {
       return (
@@ -855,6 +859,9 @@ export const register: Register = on => {
     const bloques = items.map((it, orden) => {
       const v = it.v
       const kb = `${base + it.i}`
+      // Todo sigue en pantalla, pero lo antiguo (más de 60 eventos atrás) va con los detalles plegados: dibujar miles de
+      // líneas a la vez es lo que volvía lento el panel.
+      const viejo = it.i < eventos.length - 60
       // La clave del pliegue sale del contenido, no de la posición: con el historial acotado, la posición se desplaza
       // cada vez que el agente añade un evento y el pliegue abierto saltaba a otro bloque o se cerraba.
       const clave =
@@ -864,9 +871,9 @@ export const register: Register = on => {
       if (v.k === 'texto') {
         const lineas = v.t.trim().split('\n')
         if (lineas.length === 1 && lineas[0] === '') return null
-        const largo = lineas.length > 10
+        const largo = lineas.length > (viejo ? 3 : 10)
         const plegado = largo && !(todos || desplegados.includes(clave))
-        const vistas = plegado ? lineas.slice(0, 8) : lineas
+        const vistas = plegado ? lineas.slice(0, viejo ? 3 : 8) : lineas
         return (
           <Box flexDirection="column" paddingTop={orden === 0 ? undefined : 'sm'}>
             {vistas.map((l, j) => fila(j === 0 ? '● ' : '  ', l))}
@@ -875,7 +882,7 @@ export const register: Register = on => {
                 key={`t-${kb}`}
                 plain
                 dimColor
-                label={plegado ? `  … +${lineas.length - 8} líneas ▸` : '  ▾ menos'}
+                label={plegado ? `  … +${lineas.length - vistas.length} líneas ▸` : '  ▾ menos'}
                 onPress={() => alternar(clave)}
               />
             ) : null}
@@ -886,7 +893,7 @@ export const register: Register = on => {
       if (v.k === 'razon') {
         const lineas = v.t.trim().split('\n')
         // Con el razonamiento abierto por defecto, la cabecera lo pliega (marca "-clave"); si no, lo abre ("clave").
-        const porDefecto = (verRazon || todos) && modo !== 'cerrado'
+        const porDefecto = (verRazon || todos) && modo !== 'cerrado' && !viejo
         const abiertaRazon = porDefecto ? !desplegados.includes(`-${clave}`) : desplegados.includes(clave) && !desplegados.includes(`-${clave}`)
         return (
           <Box flexDirection="column">
@@ -906,7 +913,7 @@ export const register: Register = on => {
       // Un Read devuelve el fichero entero: no informa, así que va plegado salvo que lo abras.
       const oculto =
         desplegados.includes(`-${clave}`) ||
-        ((modo === 'cerrado' || (v.n === 'Read' && modo !== 'abierto')) && !desplegados.includes(clave))
+        ((modo === 'cerrado' || (v.n === 'Read' && modo !== 'abierto') || (viejo && modo !== 'abierto')) && !desplegados.includes(clave))
       const args = corto(v.a)
       const lineas = v.o === '' ? [] : corto(v.o).replace(/\s+$/, '').split('\n')
       const puntoColor = v.e ? 'error' : v.fin ? 'success' : 'claude'
