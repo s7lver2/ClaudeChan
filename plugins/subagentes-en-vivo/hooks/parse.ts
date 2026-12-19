@@ -98,7 +98,8 @@ function nombreDeLinea(l: string): string {
   return s.split(/\s+/)[0]?.replace(/[^\p{L}\p{N}_-]/gu, '') || 'acción'
 }
 
-export function parsear(log: string): Parseado {
+/** Intérprete incremental: se le dan trozos del log (siempre líneas completas) y solo trabaja con lo nuevo. */
+export function crearParser() {
   const eventos: Evento[] = []
   const pendientes = new Map<string, Extract<Evento, { k: 'tool' }>>()
   const abiertas: Extract<Evento, { k: 'tool' }>[] = [] // herramientas sin resultado todavía, las más antiguas primero
@@ -157,6 +158,7 @@ export function parsear(log: string): Parseado {
     for (const m of ev.o.match(IMAGEN) ?? []) imagenes.add(m.trim())
   }
 
+  const alimentar = (log: string) => {
   for (const cruda of log.replace(ANSI, '').split('\n')) {
     const linea = cruda.replace(/\r/g, '').trimEnd()
     if (linea === '') continue
@@ -235,10 +237,21 @@ export function parsear(log: string): Parseado {
     }
   }
 
-  return {
-    eventos,
+  }
+
+  // Los eventos se copian: los de abajo siguen cambiando cuando llega el resultado de una herramienta.
+  const resultado = (): Parseado => ({
+    eventos: eventos.map(e => ({ ...e })),
     entrada: entrada || pasosEntrada,
     salida: salida || pasosSalida,
     imagenes: [...imagenes],
-  }
+  })
+
+  return { alimentar, resultado }
+}
+
+export function parsear(log: string): Parseado {
+  const p = crearParser()
+  p.alimentar(log)
+  return p.resultado()
 }

@@ -5,7 +5,7 @@ import type { Evento, Ficha, Plan, Registro, Reloj, Tarea } from '../types'
 import { alertas } from './alertas'
 import type { Alerta } from './alertas'
 import { ATASCO_MS, atascado, costeEur, segundos, tokensTotales } from './calculo'
-import { parsear } from './parse'
+import { crearParser, parsear } from './parse'
 import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
@@ -101,7 +101,7 @@ export const register: Register = on => {
   let animando = false
   const estados = new Map<string, string>()
   const prompts = new Map<string, string>()
-  const cache = new Map<string, { size: number; p: Parseado }>()
+  const cache = new Map<string, { size: number; pos: number; saltar: boolean; parser: ReturnType<typeof crearParser>; p: Parseado }>()
   const actividad = new Map<string, { size: number; t: number }>()
   let firmaPlan = ''
   const avisadas = new Set<string>()
@@ -172,18 +172,36 @@ export const register: Register = on => {
         const previo = actividad.get(fila.id)
         if (!previo || previo.size !== size) actividad.set(fila.id, { size, t: ahoraSondeo })
         // Solo se vuelve a leer y a interpretar el log si ha crecido.
+        // Lectura incremental: solo los bytes nuevos desde la última vez, y solo líneas completas. Releer y reinterpretar
+        // el log entero en cada sondeo (hasta 4 MiB cada 500 ms) era lo que dejaba el panel lagueado.
         let hit = cache.get(fila.id)
-        if (!hit || hit.size !== size) {
-          let crudo = ''
-          if (size > 0) {
-            const desde = Math.max(0, size - BYTES_COLA)
-            crudo = await $.fs.read(fila.log, { offset: desde, length: size - desde })
-            // Cortar por bytes puede dejar a medias la primera línea.
-            if (desde > 0) crudo = crudo.slice(crudo.indexOf('\n') + 1)
-          }
-          hit = { size, p: parsear(crudo) }
+        if (!hit || size < hit.pos) {
+          const grande = size > BYTES_COLA
+          hit = { size: -1, pos: grande ? size - BYTES_COLA : 0, saltar: grande, parser: crearParser(), p: parsear('') }
           cache.set(fila.id, hit)
         }
+        if (size > hit.pos) {
+          let crudo = await $.fs.read(fila.log, { offset: hit.pos, length: size - hit.pos })
+          if (hit.saltar) {
+            // Empezar a mitad de línea dejaría una primera línea rota: se descarta hasta el primer salto.
+            const k = crudo.indexOf('\n')
+            if (k >= 0) {
+              hit.pos += bytesUtf8(crudo.slice(0, k + 1))
+              crudo = crudo.slice(k + 1)
+              hit.saltar = false
+            } else {
+              crudo = ''
+            }
+          }
+          const ult = crudo.lastIndexOf('\n')
+          if (ult >= 0) {
+            const util = crudo.slice(0, ult + 1)
+            hit.parser.alimentar(util)
+            hit.pos += bytesUtf8(util)
+            hit.p = hit.parser.resultado()
+          }
+        }
+        hit.size = size
         // El encargo, como primer mensaje de la conversación. Se lee una vez.
         if (!prompts.has(fila.id) && fila.log) {
           try {
@@ -856,7 +874,22 @@ export const register: Register = on => {
       }
     })
 
-    const bloques = items.map((it, orden) => {
+    // Solo los últimos 40 eventos se dibujan con todo su detalle. Los anteriores siguen a la vista, pero como una
+    // línea cada uno dentro de un único texto: miles de nodos por dibujo eran lo que más pesaba.
+    const VENTANA = 40
+    const corte = eventos.length - VENTANA
+    const verViejos = desplegados.includes('+viejos')
+    const compactos = verViejos ? [] : items.filter(it => it.i < corte)
+    const ricos = verViejos ? items : items.filter(it => it.i >= corte)
+    const lineaCompacta = (it: Item): string => {
+      const e = it.v
+      if (e.k === 'texto') return `● ${(e.t.trim().split('\n')[0] ?? '').slice(0, 110)}`
+      if (e.k === 'razon') return `∴ pensamiento · ${e.t.trim().split('\n').length} líneas`
+      const a = (corto(e.a).split('\n')[0] ?? '').slice(0, 90)
+      return `${e.e ? '✗' : '●'} ${e.n}(${a})${it.n > 1 ? ` ×${it.n}` : ''}${it.ms > 0 ? `  ${(it.ms / 1000).toFixed(1).replace('.', ',')}s` : ''}`
+    }
+
+    const bloques = ricos.map((it, orden) => {
       const v = it.v
       const kb = `${base + it.i}`
       // Todo sigue en pantalla, pero lo antiguo (más de 60 eventos atrás) va con los detalles plegados: dibujar miles de
@@ -1089,6 +1122,22 @@ export const register: Register = on => {
               ⋮ {base} eventos anteriores
             </Text>
           ) : null}
+          {compactos.length > 0 ? (
+            <Box flexDirection="column">
+              <Button
+                key="viejos"
+                plain
+                dimColor
+                label={`▸ ${compactos.length} anteriores, en una línea cada uno · pulsa para ver el detalle`}
+                onPress={() => alternar('+viejos')}
+              />
+              <Text mono dimColor wrap="wrap">
+                {compactos.map(lineaCompacta).join('\n')}
+              </Text>
+            </Box>
+          ) : verViejos && corte > 0 ? (
+            <Button key="viejos" plain dimColor label="▾ volver a lo anterior en una línea" onPress={() => alternar('+viejos')} />
+          ) : null}
           {bloques}
           <Box>
             <Text mono bold color={atascado(t, ahora) ? 'warning' : corriendo ? 'claude' : color(t.estado)}>
@@ -1113,6 +1162,21 @@ const ES_EJECUCION = /^Bash$/
 const ES_TEST = /test|pytest|jest|vitest|cargo test|npm t/i
 
 
+
+/** Bytes que ocupa un texto en UTF-8 (el log se lee por desplazamiento en bytes, no en caracteres). */
+function bytesUtf8(t: string): number {
+  let n = 0
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i)
+    if (c < 0x80) n += 1
+    else if (c < 0x800) n += 2
+    else if (c >= 0xd800 && c <= 0xdbff) {
+      n += 4 // par sustituto: un carácter de 4 bytes
+      i++
+    } else n += 3
+  }
+  return n
+}
 
 function fmtTok(n: number, real: boolean): string {
   const p = real ? '' : '~'
