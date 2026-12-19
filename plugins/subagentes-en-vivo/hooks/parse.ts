@@ -56,7 +56,7 @@ function argumentos(entrada: unknown): string {
   if (typeof entrada === 'string') return entrada
   if (typeof entrada === 'object') {
     const o = entrada as Record<string, unknown>
-    for (const k of ['command', 'cmd', 'path', 'file_path', 'filePath', 'url', 'query', 'pattern']) {
+    for (const k of ['command', 'cmd', 'path', 'file_path', 'filePath', 'image_url', 'image', 'file', 'url', 'query', 'pattern']) {
       const v = o[k]
       if (typeof v === 'string' && v !== '') return v
     }
@@ -137,9 +137,11 @@ export function parsear(log: string): Parseado {
     if (salida.startsWith('{')) {
       try {
         const j = JSON.parse(salida) as Record<string, unknown>
-        if (typeof j.output === 'string') {
+        // read_file → {"content": "1|…\n2|…"}, terminal → {"output": …}: se muestra el texto, no el JSON con \n escapados.
+        const campo = ['output', 'content', 'stdout', 'text'].find(k => typeof j[k] === 'string')
+        if (campo) {
           const code = Number(j.exit_code)
-          salida = j.output + (Number.isFinite(code) && code !== 0 ? `\n(código de salida ${code})` : '')
+          salida = (j[campo] as string) + (Number.isFinite(code) && code !== 0 ? `\n(código de salida ${code})` : '')
           if (Number.isFinite(code) && code !== 0) error = true
         }
       } catch {

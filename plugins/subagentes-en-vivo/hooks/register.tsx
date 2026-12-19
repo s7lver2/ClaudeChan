@@ -892,7 +892,10 @@ export const register: Register = on => {
       }
 
       // herramienta: una cabecera de una línea y, debajo, un resumen de lo que hizo o devolvió
-      const oculto = desplegados.includes(`-${clave}`) || (modo === 'cerrado' && !desplegados.includes(clave))
+      // Un Read devuelve el fichero entero: no informa, así que va plegado salvo que lo abras.
+      const oculto =
+        desplegados.includes(`-${clave}`) ||
+        ((modo === 'cerrado' || (v.n === 'Read' && modo !== 'abierto')) && !desplegados.includes(clave))
       const args = corto(v.a)
       const lineas = v.o === '' ? [] : corto(v.o).replace(/\s+$/, '').split('\n')
       const puntoColor = v.e ? 'error' : v.fin ? 'success' : 'claude'
@@ -904,7 +907,7 @@ export const register: Register = on => {
       const anadidas = dl.filter(l => l.startsWith('+')).length
       const quitadas = dl.filter(l => l.startsWith('-')).length
       // Los cambios y las salidas largas se ven al abrir; una salida corta (≤ 3 líneas) se ve siempre, sin botón.
-      const corta = dl.length === 0 && v.fin && lineas.length > 0 && lineas.length <= 3
+      const corta = dl.length === 0 && v.fin && lineas.length > 0 && lineas.length <= 3 && v.o.length <= 300
       const hayDetalle = dl.length > 0 || (!corta && lineas.length > 0) || cmdLargo
       const plegado = oculto && hayDetalle
       const abierto = !plegado && (modo === 'abierto' || desplegados.includes(clave))
@@ -992,7 +995,7 @@ export const register: Register = on => {
             </Text>
           ) : (
             <Box flexDirection="column">
-              {mostrar.map((l, j) => fila(j === 0 ? '  ⎿ ' : '    ', l, { dim: !v.e, c: v.e ? 'error' : undefined }))}
+              {mostrar.map((l, j) => fila(j === 0 ? '  ⎿ ' : '    ', abierto || l.length <= 160 ? l : `${l.slice(0, 160)}…`, { dim: !v.e, c: v.e ? 'error' : undefined }))}
               {resto > 0 ? (
                 <Button
                   key={`m-${kb}`}
