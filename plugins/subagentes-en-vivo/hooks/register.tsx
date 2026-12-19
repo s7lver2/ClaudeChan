@@ -15,7 +15,7 @@ const EVENTOS_RECIENTES = 40
 const BYTES_COLA = 262144
 const MS_FOTOGRAMA = 80
 const MAX_PROMPT = 1500
-const LINEAS_COLAPSADO = 3
+const LINEAS_COLAPSADO = 12
 const LINEAS_EXPANDIDO = 120
 
 // Cambia la etiqueta si cambian los campos de Tarea: rechaza lo que guardó una
@@ -30,7 +30,7 @@ const foco = atom({ plugin: 'subagentes-en-vivo', key: 'foco' } as const, '')
 // Claves "id:n" de los resultados desplegados; "*" los despliega todos.
 const abiertos = atom({ plugin: 'subagentes-en-vivo', key: 'abiertos' } as const, [] as string[])
 const historial = atom({ plugin: 'subagentes-en-vivo', key: 'historial' } as const, [] as Registro[])
-const razon = atom({ plugin: 'subagentes-en-vivo', key: 'razon' } as const, false)
+const razon = atom({ plugin: 'subagentes-en-vivo', key: 'razon' } as const, true)
 const reloj = atom({ plugin: 'subagentes-en-vivo', key: 'reloj' } as const, {
   frame: 0,
   ahora: 0,
@@ -614,19 +614,12 @@ export const register: Register = on => {
 
       if (v.k === 'razon') {
         const lineas = v.t.replace(/\s+$/, '').split('\n')
-        if (!verRazon) {
-          return (
-            <Text mono dimColor italic>
-              {'∴ '}Pensamiento oculto · {lineas.length} {lineas.length === 1 ? 'línea' : 'líneas'}
-            </Text>
-          )
-        }
+        const abiertaRazon = verRazon || todos || desplegados.includes(clave)
+        const cab = `∴ Pensamiento · ${lineas.length} ${lineas.length === 1 ? 'línea' : 'líneas'}${abiertaRazon ? ' ▾' : ' ▸ ver'}`
         return (
           <Box flexDirection="column">
-            <Text mono dimColor italic bold>
-              {'∴ '}Pensando
-            </Text>
-            {lineas.map(l => fila('  ┃ ', l, { dim: true, italic: true }))}
+            <Button key={`z-${clave}`} label={cab} onPress={() => alternar(clave)} />
+            {abiertaRazon ? lineas.map(l => fila('  ┃ ', l, { dim: true, italic: true })) : null}
           </Box>
         )
       }
@@ -705,9 +698,13 @@ export const register: Register = on => {
             <Box flexDirection="column">
               {mostrar.map((l, j) => fila(j === 0 ? '  ⎿ ' : '    ', l, { dim: !v.e, c: v.e ? 'error' : undefined }))}
               {resto > 0 ? (
-                <Text mono dimColor>
-                  {'    '}… +{resto} {resto === 1 ? 'línea' : 'líneas'}
-                </Text>
+                <Button
+                  key={`m-${clave}`}
+                  label={`    … +${resto} ${resto === 1 ? 'línea' : 'líneas'} ▸ ver todo`}
+                  onPress={() => alternar(clave)}
+                />
+              ) : abierto && lineas.length > LINEAS_COLAPSADO ? (
+                <Button key={`m-${clave}`} label="    ▾ ver menos" onPress={() => alternar(clave)} />
               ) : null}
             </Box>
           )}
@@ -739,7 +736,7 @@ export const register: Register = on => {
           )}
           <Button
             key="razon"
-            label={verRazon ? '∴ razonamiento: visible' : '∴ razonamiento: oculto'}
+            label={verRazon ? '∴ razonamiento: abierto' : '∴ razonamiento: plegado'}
             onPress={() => update($, razon, v => !v)}
           />
           <Button
