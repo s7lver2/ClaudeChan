@@ -18,7 +18,7 @@ const LINEAS_EXPANDIDO = 120
 // Cambia la etiqueta si cambian los campos de Tarea: rechaza lo que guardó una
 // versión anterior, que sobrevive a una recarga.
 const tareas = atom({ plugin: 'subagentes-en-vivo', key: 'tareas' } as const, [], {
-  shape: 'tareas-6',
+  shape: 'tareas-7',
 })
 const plan = atom({ plugin: 'subagentes-en-vivo', key: 'plan' } as const, null as Plan | null, {
   shape: 'plan-1',
@@ -44,7 +44,8 @@ type Fila = {
 }
 type Indice = { lote: number; tareas: Fila[]; plan?: Plan }
 
-const GIRO = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
+const GIRO = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢']
+const ATASCO_MS = 5 * 60_000
 const VERBOS = ['Trabajando', 'Leyendo el repo', 'Pensando', 'Escribiendo', 'Probando']
 
 // El estado se lee por el glifo: ● trabaja · ○ en cola · ✓ hecho · ! dudas · ▲ bloqueado · ✗ falló
@@ -66,6 +67,7 @@ function color(estado: string): 'inactive' | 'claude' | 'success' | 'warning' | 
 }
 
 function tiempo(s: number): string {
+  if (s >= 3600) return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
   return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`
 }
 
@@ -91,6 +93,8 @@ export const register: Register = on => {
   const estados = new Map<string, string>()
   const prompts = new Map<string, string>()
   const cache = new Map<string, { size: number; p: Parseado }>()
+  const actividad = new Map<string, { size: number; t: number }>()
+  let firmaPlan = ''
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -108,6 +112,7 @@ export const register: Register = on => {
       }
 
       const nuevas: Tarea[] = []
+      const ahoraSondeo = await $.clock.now()
       for (const fila of indice.tareas) {
         let size = 0
         try {
@@ -115,6 +120,8 @@ export const register: Register = on => {
         } catch {
           size = 0
         }
+        const previo = actividad.get(fila.id)
+        if (!previo || previo.size !== size) actividad.set(fila.id, { size, t: ahoraSondeo })
         // Solo se vuelve a leer y a interpretar el log si ha crecido.
         let hit = cache.get(fila.id)
         if (!hit || hit.size !== size) {
@@ -146,6 +153,7 @@ export const register: Register = on => {
           fin_ms: fila.fin_ms,
           prompt: prompts.get(fila.id) ?? '',
           bytes: size,
+          act_ms: actividad.get(fila.id)?.t ?? ahoraSondeo,
           precio: fila.precio ?? [0, 0, 0.92],
           eventos: hit.p.eventos.slice(-EVENTOS_GUARDADOS),
           entrada: hit.p.entrada,
@@ -159,7 +167,11 @@ export const register: Register = on => {
         ultimo = firma
         await update($, tareas, () => nuevas)
       }
-      await update($, plan, () => indice.plan ?? null)
+      const fp = JSON.stringify(indice.plan ?? null)
+      if (fp !== firmaPlan) {
+        firmaPlan = fp
+        await update($, plan, () => indice.plan ?? null)
+      }
 
       for (const t of nuevas) {
         const antes = estados.get(t.id)
@@ -241,7 +253,13 @@ export const register: Register = on => {
     const alternar = (clave: string) =>
       update($, abiertos, l => (l.includes(clave) ? l.filter(x => x !== clave) : [...l, clave]))
 
-    // ---- cabecera y pestañas
+    // ---- cabecera y pestañas: sin marcos, separadas con líneas tenues
+    const regla = (
+      <Text mono dimColor wrap="truncate-end">
+        {'─'.repeat(120)}
+      </Text>
+    )
+
     const cabecera = (
       <Box justifyContent="space-between" alignItems="center">
         <Box gap="sm" alignItems="center">
@@ -255,7 +273,8 @@ export const register: Register = on => {
           ) : null}
         </Box>
         <Text mono dimColor>
-          ▶ {vivos} · ✓ {hechos} · ✗ {fallos} · {fmtTok(totalTok, !hayEstimado)} tokens · {fmtEur(totalEur)}
+          {vivos} en curso · {hechos} hechos · {fallos} fallidos · {fmtTok(totalTok, !hayEstimado)} tokens ·{' '}
+          {fmtEur(totalEur)}
         </Text>
       </Box>
     )
@@ -290,15 +309,13 @@ export const register: Register = on => {
       )
 
     const marco = (hijos: RenderChildren) => (
-      <Box flexDirection="column" padding="sm">
-        <Box flexDirection="column" gap="sm" paddingX="md" paddingY="sm" borderStyle="round" borderDimColor>
-          {cabecera}
-          {pestanas}
-          <Box flexDirection="column" gap="sm" paddingTop="sm">
-            {hijos}
-          </Box>
-          {pie}
-        </Box>
+      <Box flexDirection="column" gap="sm" padding="sm">
+        {cabecera}
+        {pestanas}
+        {regla}
+        {hijos}
+        {regla}
+        {pie}
       </Box>
     )
 
@@ -326,58 +343,52 @@ export const register: Register = on => {
       const cuenta = new Map<string, number>()
       for (const a of acciones) cuenta.set(a.n, (cuenta.get(a.n) ?? 0) + 1)
       const mvp = [...cuenta.entries()].sort((a, b) => b[1] - a[1])[0]
-      const ficheros = acciones.filter(a => ES_ESCRITURA.test(a.n)).length
+      const rutas = new Set(acciones.filter(a => ES_ESCRITURA.test(a.n)).map(a => a.a.trim().split(/\s+/)[0] ?? ''))
       const ejecuciones = acciones.filter(a => ES_EJECUCION.test(a.n)).length
       const tests = acciones.filter(a => ES_EJECUCION.test(a.n) && ES_TEST.test(a.a)).length
       const imagenes = lista.reduce((n, x) => n + x.imagenes.length, 0)
+      const atascados = lista.filter(x => atascado(x, ahora))
       const durMax = lista.reduce((m, x) => (segundos(x, ahora) > segundos(m, ahora) ? x : m), lista[0]!)
       const durTotal = Math.max(...lista.map(x => segundos(x, ahora)))
 
-      const ficha = (etiqueta: string, valor: string, sub: string, acento = false) => (
-        <Box
-          flexDirection="column"
-          justifyContent="space-between"
-          gap="sm"
-          padding="sm"
-          borderStyle="round"
-          borderDimColor
-          flexGrow={1}
-          minWidth={16}
-        >
-          <Text mono dimColor size="caption">
-            {etiqueta}
+      const kv = (k: string, v: string, sub = '') => (
+        <Box>
+          <Text mono dimColor>
+            {k.padEnd(13)}
           </Text>
-          <Text mono bold size="title" color={acento ? 'claude' : undefined}>
-            {valor}
-          </Text>
-          <Text mono dimColor size="caption" wrap="truncate-end">
-            {sub}
-          </Text>
+          <Text mono>{v}</Text>
+          {sub !== '' ? (
+            <Text mono dimColor>
+              {'  '}
+              {sub}
+            </Text>
+          ) : null}
         </Box>
       )
 
       return marco(
         <Box flexDirection="column" gap="md">
-          <Box flexDirection="column" gap="xs">
-            <Text mono dimColor size="caption">
-              AGENTES
+          <Box flexDirection="column">
+            <Text mono bold>
+              Agentes
             </Text>
             {lista.map(x => {
               const ultimo = [...x.eventos].reverse().find(v => v.k === 'tool')
               const texto = [...x.eventos].reverse().find(v => v.k === 'texto')
               const que =
                 ultimo && ultimo.k === 'tool'
-                  ? `${ultimo.n} ${ultimo.a}`
+                  ? `${ultimo.n}(${ultimo.a})`
                   : texto && texto.k === 'texto'
                     ? (texto.t.trim().split('\n')[0] ?? '')
                     : 'sin actividad aún'
               const tk = tokensTotales(x)
+              const parado = atascado(x, ahora)
               return (
                 <Box flexDirection="column">
                   <Box justifyContent="space-between" alignItems="center">
                     <Box gap="sm">
-                      <Text mono bold color={color(x.estado)}>
-                        {glifo(x.estado, frame)}
+                      <Text mono bold color={parado ? 'warning' : color(x.estado)}>
+                        {parado ? '▲' : glifo(x.estado, frame)}
                       </Text>
                       <Text mono bold>
                         {x.id}
@@ -395,28 +406,26 @@ export const register: Register = on => {
                   </Box>
                   <Text mono dimColor wrap="truncate-end">
                     {'  ⎿ '}
-                    {que}
+                    {parado ? `sin actividad desde hace ${tiempo(Math.round((ahora - x.act_ms) / 1000))}` : que}
                   </Text>
                 </Box>
               )
             })}
           </Box>
-          <Box flexDirection="column" gap="sm">
-            <Text mono dimColor size="caption">
-              RESUMEN
+          <Box flexDirection="column">
+            <Text mono bold>
+              Resumen
             </Text>
-            <Box gap="sm" flexWrap="wrap">
-              {ficha('DURACIÓN', tiempo(durTotal), `${lista.length} subagentes`)}
-              {ficha('ACCIONES', String(acciones.length), `${cuenta.size} herramientas distintas`)}
-              {ficha('MVP', (mvp?.[0] ?? '—').toUpperCase(), mvp ? `usada ${mvp[1]} veces` : 'sin acciones aún', true)}
-              {ficha('FICHEROS', String(ficheros), ficheros === 0 ? 'solo lectura' : 'ediciones y escrituras')}
-            </Box>
-            <Box gap="sm" flexWrap="wrap">
-              {ficha('EJECUCIONES', String(ejecuciones), `${tests} de tests`)}
-              {ficha('TOKENS', fmtTok(totalTok, !hayEstimado), hayEstimado ? 'parte estimados' : 'informados por el CLI')}
-              {ficha('MÁS LARGO', tiempo(segundos(durMax, ahora)), `${durMax.id} · ${imagenes} imágenes`)}
-              {ficha('COSTE', fmtEur(totalEur), comparar(totalEur), true)}
-            </Box>
+            {kv('Duración', tiempo(durTotal), `${lista.length} subagentes`)}
+            {kv('Acciones', String(acciones.length), `${cuenta.size} herramientas distintas`)}
+            {kv('Más usada', mvp?.[0] ?? '—', mvp ? `${mvp[1]} veces` : 'sin acciones aún')}
+            {kv('Ficheros', String(rutas.size), rutas.size === 0 ? 'solo lectura' : 'tocados')}
+            {kv('Ejecuciones', String(ejecuciones), `${tests} de tests`)}
+            {kv('Tokens', fmtTok(totalTok, !hayEstimado), hayEstimado ? 'parte estimados' : 'informados por el CLI')}
+            {kv('Más largo', tiempo(segundos(durMax, ahora)), durMax.id)}
+            {imagenes > 0 ? kv('Imágenes', String(imagenes)) : null}
+            {atascados.length > 0 ? kv('Atascados', String(atascados.length), atascados.map(x => x.id).join(', ')) : null}
+            {kv('Coste', fmtEur(totalEur), comparar(totalEur))}
           </Box>
         </Box>,
       )
@@ -471,25 +480,26 @@ export const register: Register = on => {
 
       return (
         <Box flexDirection="column">
-          <Box alignItems="center" gap="sm">
+          <Box alignItems="center">
             <Text mono color={puntoColor}>
-              {punto}
+              {punto}{' '}
             </Text>
             <Text mono bold>
-              {nombreBonito(v.n)}
+              {v.n}
             </Text>
             <Box flexShrink={1}>
-              <Text mono dimColor wrap="truncate-end">
+              <Text mono wrap="truncate-end">
                 ({v.a})
               </Text>
             </Box>
             {v.fin && v.ms > 0 ? (
               <Text mono dimColor>
+                {'  '}
                 {(v.ms / 1000).toFixed(1).replace('.', ',')}s
               </Text>
             ) : null}
             {lineas.length > 0 ? (
-              <Button key={`r-${clave}`} label={abierto ? '▾' : '▸'} onPress={() => alternar(clave)} />
+              <Button key={`r-${clave}`} label={abierto ? ' ▾' : ' ▸'} onPress={() => alternar(clave)} />
             ) : null}
           </Box>
           {!v.fin ? (
@@ -498,7 +508,8 @@ export const register: Register = on => {
             </Text>
           ) : lineas.length === 0 ? (
             <Text mono dimColor>
-              {'  ⎿ '}(sin salida)
+              {'  ⎿ '}
+              {v.sc === true ? 'salida no capturada (lanza el subagente en modo JSON)' : '(sin salida)'}
             </Text>
           ) : (
             <Box flexDirection="column">
@@ -564,8 +575,8 @@ export const register: Register = on => {
           ) : null}
           {bloques}
           <Box>
-            <Text mono bold color={corriendo ? 'claude' : color(t.estado)}>
-              {glifo(t.estado, frame)} {corriendo ? `${verbo}…` : t.estado}
+            <Text mono bold color={atascado(t, ahora) ? 'warning' : corriendo ? 'claude' : color(t.estado)}>
+              {glifo(t.estado, frame)} {atascado(t, ahora) ? `Sin actividad desde hace ${tiempo(Math.round((ahora - t.act_ms) / 1000))}` : corriendo ? `${verbo}…` : t.estado}
             </Text>
             <Text mono dimColor>
               {' '}
@@ -581,12 +592,12 @@ export const register: Register = on => {
 }
 
 const IMAGEN = /[\w@%+=:,.\\/~-]+\.(?:png|jpe?g|gif|webp|bmp)\b/gi
-const ES_ESCRITURA = /^(patch|write|edit|ed|create|apply|multiedit)/i
-const ES_EJECUCION = /^(bash|terminal|shell|run|exec|sh)/i
+const ES_ESCRITURA = /^(Write|Update)$/
+const ES_EJECUCION = /^Bash$/
 const ES_TEST = /test|pytest|jest|vitest|cargo test|npm t/i
 
-function nombreBonito(n: string): string {
-  return n.charAt(0).toUpperCase() + n.slice(1)
+function atascado(t: Tarea, ahora: number): boolean {
+  return t.estado === 'EN_CURSO' && t.act_ms > 0 && ahora - t.act_ms > ATASCO_MS
 }
 
 // Tokens del CLI si los informó; si no, una estimación (~4 caracteres por token) sobre el encargo y el log.
@@ -623,7 +634,7 @@ const CARTA: [string, number][] = [
 ]
 
 function comparar(eur: number): string {
-  if (eur <= 0) return 'gratis: ni un kétchup'
+  if (eur <= 0) return 'gratis'
   const grande = [...CARTA].reverse().find(([, p]) => eur / p >= 0.5)
   if (grande) return `≈ ${(eur / grande[1]).toFixed(1).replace('.', ',')} × ${grande[0]}`
   const [nombre, precio] = CARTA[0]!

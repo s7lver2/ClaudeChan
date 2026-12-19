@@ -45,12 +45,30 @@ function texto(v: unknown): string {
   return JSON.stringify(v)
 }
 
-// Nombre de la herramienta en una línea de texto: "┊ 💻 terminal ls" → terminal, "$ ls" → bash.
+const EMOJI = /^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u
+const NOMBRES: Record<string, string> = {
+  bash: 'Bash', terminal: 'Bash', shell: 'Bash', sh: 'Bash', run: 'Bash', exec: 'Bash',
+  read: 'Read', view: 'Read', cat: 'Read',
+  write: 'Write', create: 'Write',
+  patch: 'Update', edit: 'Update', multiedit: 'Update', apply: 'Update',
+  grep: 'Search', glob: 'Search', find: 'Search', search: 'Search',
+}
+
+/** Nombre canónico, como lo pinta Claude Code: Bash, Read, Write, Update, Search. */
+export function nombreNativo(n: string): string {
+  return NOMBRES[n.toLowerCase()] ?? (n.charAt(0).toUpperCase() + n.slice(1))
+}
+
+/** Argumentos sin emojis del CLI ni el "$ " de las órdenes. */
+export function limpiarArgs(a: string): string {
+  return a.replace(EMOJI, '').replace(/^\$ /, '')
+}
+
+// Nombre de la herramienta en una línea de texto: "┊ 💻 $ ls" → bash, "┊ 📖 read x" → read.
 function nombreDeLinea(l: string): string {
-  const s = l.trim()
-  if (s.startsWith('$ ')) return 'bash'
-  const sin = s.replace(/^(┊|\||→|⚙)\s*/, '').replace(/^[^\p{L}\p{N}$]+/u, '')
-  return sin.split(/\s+/)[0]?.replace(/[^\p{L}\p{N}_-]/gu, '') || 'acción'
+  const s = l.trim().replace(/^(┊|\||→|⚙)\s*/, '').replace(EMOJI, '')
+  if (s.startsWith('$ ') || s === '$') return 'bash'
+  return s.split(/\s+/)[0]?.replace(/[^\p{L}\p{N}_-]/gu, '') || 'acción'
 }
 
 export function parsear(log: string): Parseado {
@@ -69,7 +87,7 @@ export function parsear(log: string): Parseado {
     else eventos.push({ k: clase, t: delta })
   }
   const abrirTool = (id: string, n: string, a: string) => {
-    const ev: Extract<Evento, { k: 'tool' }> = { k: 'tool', id, n, a, o: '', e: false, ms: 0, fin: false }
+    const ev: Extract<Evento, { k: 'tool' }> = { k: 'tool', id, n: nombreNativo(n), a: limpiarArgs(a), o: '', e: false, ms: 0, fin: false }
     eventos.push(ev)
     if (id !== '') pendientes.set(id, ev)
     else sinId.push(ev)
@@ -156,8 +174,11 @@ export function parsear(log: string): Parseado {
 
     // ---- texto plano (CLI sin formato JSON)
     if (ES_COMANDO.test(linea)) {
-      const a = linea.replace(/^\s*┊\s*/, '')
-      const ev: Extract<Evento, { k: 'tool' }> = { k: 'tool', id: '', n: nombreDeLinea(linea), a, o: '', e: false, ms: 0, fin: true }
+      const nombre = nombreDeLinea(linea)
+      const resto = linea.replace(/^\s*(┊|\||→|⚙)\s*/, '').replace(EMOJI, '')
+      const a = nombre === 'bash' ? resto.replace(/^\$ ?/, '') : resto.replace(/^\S+\s*/, '')
+      // Sin JSON no hay salida: sc marca que no se capturó, no que estuviera vacía.
+      const ev: Extract<Evento, { k: 'tool' }> = { k: 'tool', id: '', n: nombreNativo(nombre), a, o: '', e: false, ms: 0, fin: true, sc: true }
       eventos.push(ev)
     } else if (ES_PENSAMIENTO.test(linea)) {
       abrirTexto('razon', linea.replace(ES_PENSAMIENTO, '').trim() + '\n')

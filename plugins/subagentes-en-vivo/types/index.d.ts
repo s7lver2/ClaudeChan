@@ -1,7 +1,7 @@
 export type Evento =
   | { k: 'texto'; t: string }
   | { k: 'razon'; t: string }
-  | { k: 'tool'; id: string; n: string; a: string; o: string; e: boolean; ms: number; fin: boolean }
+  | { k: 'tool'; id: string; n: string; a: string; o: string; e: boolean; ms: number; fin: boolean; sc?: boolean }
 
 export type Tarea = {
   id: string
@@ -15,6 +15,8 @@ export type Tarea = {
   prompt: string
   /** Tamaño del log en bytes, para estimar los tokens generados. */
   bytes: number
+  /** Última vez (ms) que el log creció; sirve para detectar agentes atascados. */
+  act_ms: number
   /** [USD/Mtok entrada, USD/Mtok salida, EUR por USD], de modelos.json. */
   precio: [number, number, number]
   /** La conversación: texto, razonamiento y herramientas con lo que devolvieron. */
