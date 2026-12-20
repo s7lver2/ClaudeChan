@@ -9,6 +9,8 @@ import { crearParser, parsear } from './parse'
 import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
+// Versión del código cargado (la misma que plugin.json): sirve para ver si una conversación antigua sigue con un mod viejo.
+const VERSION = '0.12.0'
 const INDICE = '.subagentes/vivo.json'
 
 /** Carpetas donde puede estar .subagentes/: la raíz y el cwd de la sesión, sus padres y el repo principal si es un worktree. */
@@ -508,7 +510,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" padding="sm">
           <Text mono dimColor>
-            subagentes · sin sesiones. Aparecen aquí cuando lanzar.py lance un lote.
+            subagentes v{VERSION} · sin sesiones. Aparecen aquí cuando lanzar.py lance un lote.
           </Text>
           {diagnostico !== '' ? (
             <Text mono color="warning" wrap="wrap">
@@ -600,6 +602,9 @@ export const register: Register = on => {
         <Box gap="sm" alignItems="center">
           <Text mono bold>
             Subagentes
+          </Text>
+          <Text mono dimColor>
+            v{VERSION}
           </Text>
           {vivos > 0 ? (
             <Text mono color="claude">
