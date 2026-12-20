@@ -10,7 +10,7 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 // Versión del código cargado (la misma que plugin.json): sirve para ver si una conversación antigua sigue con un mod viejo.
-const VERSION = '0.13.1'
+const VERSION = '0.13.2'
 const INDICE = '.subagentes/vivo.json'
 
 /** Carpetas donde puede estar .subagentes/: la raíz y el cwd de la sesión, sus padres y el repo principal si es un worktree. */
@@ -284,7 +284,9 @@ export const register: Register = on => {
         const act = actividad.get(fila.id)?.t ?? ahoraSondeo
         const huerfana =
           fila.estado === 'EN_CURSO' &&
-          (fila.pulso ? ahoraSondeo - fila.pulso > 30_000 : ahoraSondeo - act > 2 * ATASCO_MS)
+          (fila.pulso
+            ? ahoraSondeo - fila.pulso > 30_000
+            : ahoraSondeo - act > 2 * ATASCO_MS || (size === 0 && ahoraSondeo - fila.inicio_ms > 2 * ATASCO_MS))
         nuevas.push({
           id: fila.id,
           cwd: fila.log.replace(/[\\/]\.subagentes[\\/].*$/, ''),
