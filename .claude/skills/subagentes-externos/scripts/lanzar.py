@@ -10,11 +10,14 @@ tareas.json (rutas relativas al propio archivo):
      "cwd": "../wt-hero", "prompt": "prompts/hero.md",
      "material": ["capturas/mockup"],
      "adjuntar": ["mockup/hojas/hoja_001.png"],
-     "timeout_min": 30, "auto_aprobar": false
+     "timeout_min": 30, "auto_aprobar": false, "guia": true
   }]}
 
 Cada tarea recibe en <cwd>/.subagentes/<id>/ su prompt y su material. En el prompt,
 {CARPETA} y {HERRAMIENTAS} se sustituyen por las rutas relativas correspondientes.
+Se antepone guia.md (reglas para ir rápido; "guia": false en una tarea la omite). En proyectos
+Rust se comparte un CARGO_TARGET_DIR entre worktrees y se precompila una vez antes de lanzar
+(--sin-precompilar lo evita; una CARGO_TARGET_DIR ya definida en el entorno se respeta).
 """
 import argparse
 import json
@@ -45,6 +48,7 @@ _procesos = {}      # id -> Popen, para poder detener una tarea desde el panel
 _detenidas = set()  # ids que el usuario ha parado
 _indice = {"lote": 0, "tareas": []}
 _ruta_indice = None
+_entorno_extra = {}  # variables para los agentes (p. ej. CARGO_TARGET_DIR compartido)
 
 
 def _leer():
@@ -234,7 +238,7 @@ def matar(p):
 
 def correr(o, cwd, registro, minutos, id_=None):
     # Sin colores y sin búfer, para que lo que escribe el agente llegue al log (y al panel) al momento.
-    entorno = {**os.environ, "NO_COLOR": "1", "PYTHONUNBUFFERED": "1", "FORCE_COLOR": "0"}
+    entorno = {**os.environ, **_entorno_extra, "NO_COLOR": "1", "PYTHONUNBUFFERED": "1", "FORCE_COLOR": "0"}
     with open(registro, "w", encoding="utf-8", errors="replace") as log:
         p = subprocess.Popen(o, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                              env=entorno, start_new_session=os.name != "nt")
@@ -270,6 +274,8 @@ def preparar(tarea, base):
             shutil.copy2(origen, destino)
     relativa = f".subagentes/{tarea['id']}"
     texto = (base / tarea["prompt"]).read_text(encoding="utf-8")
+    if tarea.get("guia", True):
+        texto = (AQUI / "guia.md").read_text(encoding="utf-8") + texto
     texto = texto.replace("{CARPETA}", relativa).replace("{HERRAMIENTAS}", ".subagentes/herramientas")
     (carpeta / "prompt.md").write_text(texto, encoding="utf-8")
     imagenes = [carpeta / "material" / a for a in tarea.get("adjuntar", [])]
@@ -338,6 +344,26 @@ def ejecutar_tarea(t, base, simular):
             "informe": str(informe), "log": str(carpeta / "salida.log")}
 
 
+def preparar_cargo(cwds, base, precompilar):
+    """Rust: un target compartido entre worktrees y una compilación previa, para que ningún agente pague el build en frío."""
+    rust = [c for c in dict.fromkeys(cwds) if (c / "Cargo.toml").is_file()]
+    if not rust:
+        return
+    destino = os.environ.get("CARGO_TARGET_DIR")
+    if not destino:
+        destino = str(base / ".subagentes" / "target")
+        (base / ".subagentes").mkdir(exist_ok=True)
+        (base / ".subagentes" / ".gitignore").write_text("*\n", encoding="utf-8")
+        _entorno_extra["CARGO_TARGET_DIR"] = destino
+    if precompilar and shutil.which("cargo"):
+        print(f"Precompilando {rust[0].name} en {destino} (una vez, para todos)…", flush=True)
+        t0 = time.time()
+        r = subprocess.run(["cargo", "test", "--workspace", "--no-run"], cwd=rust[0], capture_output=True,
+                           env={**os.environ, **_entorno_extra}, timeout=900)
+        print(f"  {'listo' if r.returncode == 0 else 'falló (no es grave; los agentes compilan igualmente)'} "
+              f"en {time.time() - t0:.0f} s", flush=True)
+
+
 def lote(args):
     archivo = pathlib.Path(args.archivo).resolve()
     tareas = json.loads(archivo.read_text(encoding="utf-8"))["tareas"]
@@ -351,6 +377,12 @@ def lote(args):
         if MODELOS[t["modelo"]]["lento"]:
             print(f"AVISO: {t['id']} usa {MODELOS[t['modelo']]['nombre']}, extremadamente lento.")
     print(f"{len(tareas)} tareas, máximo {MAX_EXTERNOS} en paralelo.", flush=True)
+    if not args.simular:
+        try:
+            preparar_cargo([(archivo.parent / t["cwd"]).resolve() for t in tareas], archivo.parent,
+                           not args.sin_precompilar)
+        except Exception as e:
+            print(f"AVISO: no se pudo preparar cargo: {e}", flush=True)
     parar = threading.Event()
     if not args.simular:
         indice_iniciar(tareas, archivo)
@@ -422,6 +454,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("lote")
     a.add_argument("archivo")
+    a.add_argument("--sin-precompilar", action="store_true", help="no compilar una vez antes de lanzar (Rust)")
     a.add_argument("--simular", action="store_true", help="prepara todo y muestra las órdenes sin lanzar")
     a.add_argument("--solo", help="ids separados por comas: relanza solo esas tareas")
     a.set_defaults(f=lote)
