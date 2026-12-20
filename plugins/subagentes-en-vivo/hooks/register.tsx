@@ -10,7 +10,7 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 // Versión del código cargado (la misma que plugin.json): sirve para ver si una conversación antigua sigue con un mod viejo.
-const VERSION = '0.12.0'
+const VERSION = '0.12.1'
 const INDICE = '.subagentes/vivo.json'
 
 /** Carpetas donde puede estar .subagentes/: la raíz y el cwd de la sesión, sus padres y el repo principal si es un worktree. */
@@ -196,6 +196,12 @@ export const register: Register = on => {
       } catch {
         base = '' // el índice ya no está ahí: se busca de nuevo
         return
+      }
+
+      const info = `índice en ${base === '.' ? 'la carpeta de la sesión' : base} · ${indice.tareas.length} tareas`
+      if (info !== ultimaDiag) {
+        ultimaDiag = info
+        await update($, diag, () => info)
       }
 
       if (!cargado) {
@@ -391,7 +397,9 @@ export const register: Register = on => {
         estados.set(t.id, t.estado)
       }
       // Alertas: un toast la primera vez que aparece cada una.
-      for (const a of alertas(nuevas, indice.plan ?? null, ahoraSondeo)) {
+      const cerradasAhora = await read($, cerrados)
+      const abiertasAhora = nuevas.filter(x => !cerradasAhora.includes(`${x.id}:${x.inicio_ms}`))
+      for (const a of alertas(abiertasAhora, indice.plan ?? null, ahoraSondeo)) {
         if (!avisadas.has(a.k)) {
           avisadas.add(a.k)
           $.ui.toast(`⚠ ${a.txt}`)
@@ -426,10 +434,6 @@ export const register: Register = on => {
     $.clock.every(500, async () => {
       try {
         await sondear()
-        if (ultimaDiag !== '' && base !== '') {
-          ultimaDiag = ''
-          await update($, diag, () => '')
-        }
       } catch (err) {
         const m = `error en el sondeo: ${err instanceof Error ? err.message : String(err)}`
         if (m !== ultimaDiag) {
@@ -510,10 +514,23 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" padding="sm">
           <Text mono dimColor>
-            subagentes v{VERSION} · sin sesiones. Aparecen aquí cuando lanzar.py lance un lote.
+            subagentes v{VERSION} ·{' '}
+            {todas.length > 0
+              ? `${todas.length} agentes, todos cerrados`
+              : 'sin sesiones. Aparecen aquí cuando lanzar.py lance un lote.'}
           </Text>
+          {todas.length > 0 ? (
+            <Button
+              key="reabrir"
+              label="↺ reabrir los cerrados"
+              onPress={() => {
+                void update($, cerrados, () => [])
+                void $.store.set('cerrados', '[]')
+              }}
+            />
+          ) : null}
           {diagnostico !== '' ? (
-            <Text mono color="warning" wrap="wrap">
+            <Text mono color={/^(error|no encuentro)/.test(diagnostico) ? 'warning' : undefined} dimColor={!/^(error|no encuentro)/.test(diagnostico)} wrap="wrap">
               {diagnostico}
             </Text>
           ) : null}
