@@ -10,7 +10,7 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 // Versión del código cargado (la misma que plugin.json): sirve para ver si una conversación antigua sigue con un mod viejo.
-const VERSION = '0.12.1'
+const VERSION = '0.12.2'
 const INDICE = '.subagentes/vivo.json'
 
 /** Carpetas donde puede estar .subagentes/: la raíz y el cwd de la sesión, sus padres y el repo principal si es un worktree. */
@@ -224,6 +224,11 @@ export const register: Register = on => {
         }
       }
 
+      // El estado del panel tiene un tope (~4 MiB): con 16 agentes de cientos de eventos se pasaba y el panel se quedaba
+      // vacío. Solo el agente que se está viendo lleva la conversación completa; los demás, una versión aligerada.
+      const enfoque = (await read($, foco)).replace(/!$/, '')
+      const aligerar = (v: Evento): Evento =>
+        v.k === 'tool' ? { ...v, o: v.o.slice(0, 200), d: undefined } : { ...v, t: v.t.slice(0, 300) }
       const nuevas: Tarea[] = []
       const ahoraSondeo = await $.clock.now()
       for (const fila of indice.tareas) {
@@ -292,7 +297,7 @@ export const register: Register = on => {
           bytes: size,
           act_ms: actividad.get(fila.id)?.t ?? ahoraSondeo,
           precio: fila.precio ?? [0, 0, 0.92],
-          eventos: hit.p.eventos.slice(-EVENTOS_GUARDADOS),
+          eventos: fila.id === enfoque ? hit.p.eventos.slice(-EVENTOS_GUARDADOS) : hit.p.eventos.slice(-EVENTOS_GUARDADOS).map(aligerar),
           entrada: hit.p.entrada,
           salida: hit.p.salida,
           imagenes: hit.p.imagenes,
@@ -366,7 +371,7 @@ export const register: Register = on => {
       // La firma no serializa los eventos (miles de líneas cada 500 ms): basta con lo que cambia cuando el log cambia.
       const firma = nuevas
         .map(x => `${x.id}|${x.estado}|${x.bytes}|${x.fin_ms}|${x.eventos.length}|${x.entrada}|${x.salida}|${x.prompt.length}`)
-        .join('\n')
+        .join('\n') + `|${enfoque}`
       if (firma !== ultimo) {
         ultimo = firma
         await update($, tareas, () => nuevas)
