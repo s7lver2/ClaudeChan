@@ -52,6 +52,8 @@ const abiertos = atom({ plugin: 'subagentes-en-vivo', key: 'abiertos' } as const
 const cerrados = atom({ plugin: 'subagentes-en-vivo', key: 'cerrados' } as const, [] as string[])
 // Gasto en euros: de esta sesión de Claude y de todo el proyecto (guardado en disco, sobrevive a reinicios).
 const gasto = atom({ plugin: 'subagentes-en-vivo', key: 'gasto' } as const, { sesion: 0, proyecto: 0 })
+// Por qué el panel está vacío (no se encuentra el índice, o el sondeo falló): se enseña en vez de callar.
+const diag = atom({ plugin: 'subagentes-en-vivo', key: 'diag' } as const, '')
 const fichas = atom({ plugin: 'subagentes-en-vivo', key: 'fichas' } as const, [] as Ficha[])
 // Seguir el final de la conversación. En Desktop el plugin no se entera de que subes con la rueda, así que lo decide este botón.
 const seguir = atom({ plugin: 'subagentes-en-vivo', key: 'seguir' } as const, true)
@@ -145,7 +147,8 @@ export const register: Register = on => {
   // así que no se da por buena la raíz: se busca y se vuelve a buscar mientras no aparezca.
   let base = ''
   let ultimaBusqueda = 0
-  const en = (rel: string) => `${base}/${rel}`
+  const en = (rel: string) => (base === '.' ? rel : `${base}/${rel}`)
+  let ultimaDiag = ''
 
   on('session.start', async ($, e, next) => {
     inicioSesion = await $.clock.now()
@@ -154,8 +157,8 @@ export const register: Register = on => {
       description: 'Muestra en directo la conversación de los subagentes externos',
     })
 
-    // Lee el índice y los logs.
-    $.clock.every(500, async () => {
+    // Lee el índice y los logs. Un fallo no debe matar el intervalo ("un período rechazado lo termina"): se atrapa y se muestra.
+    const sondear = async () => {
       if (base === '' && (await $.clock.now()) - ultimaBusqueda > 3000) {
         ultimaBusqueda = await $.clock.now()
         const dirs: string[] = []
@@ -164,14 +167,23 @@ export const register: Register = on => {
         } catch {
           // sin sesión de la que leer
         }
-        for (const c of candidatas(...dirs)) {
+        const probadas: string[] = []
+        for (const c of ['.', ...candidatas(...dirs).flatMap(d => [d, d.replace(/\//g, '\\')])]) {
+          probadas.push(c)
           try {
-            await $.fs.stat(`${c}/${INDICE}`)
+            await $.fs.stat(c === '.' ? INDICE : `${c}/${INDICE}`)
             base = c
-            raiz = c
+            raiz = c === '.' ? dirs[0] ?? '.' : c
             break
           } catch {
             // no está aquí
+          }
+        }
+        if (base === '') {
+          const m = `no encuentro ${INDICE}; probé: ${[...new Set(probadas)].slice(0, 6).join(' · ')}`
+          if (m !== ultimaDiag) {
+            ultimaDiag = m
+            await update($, diag, () => m)
           }
         }
       }
@@ -408,6 +420,21 @@ export const register: Register = on => {
         lote = indice.lote
         if (vivos > 0) void $.ui.open({ id: PANE, title: 'Subagentes' })
       }
+    }
+    $.clock.every(500, async () => {
+      try {
+        await sondear()
+        if (ultimaDiag !== '' && base !== '') {
+          ultimaDiag = ''
+          await update($, diag, () => '')
+        }
+      } catch (err) {
+        const m = `error en el sondeo: ${err instanceof Error ? err.message : String(err)}`
+        if (m !== ultimaDiag) {
+          ultimaDiag = m
+          await update($, diag, () => m)
+        }
+      }
     })
 
     // Autoscroll al final de la pestaña de un agente, salvo que el usuario haya subido.
@@ -458,8 +485,9 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     // Las lecturas van en paralelo: cuanto menos tarda un dibujo, menos pulsaciones caen a mitad de uno.
-    const [todas, cerr, elegido, desplegados, verRazon, siguiendo, reloj0, cuota, dinero, todasFichas, registros] =
+    const [diagnostico, todas, cerr, elegido, desplegados, verRazon, siguiendo, reloj0, cuota, dinero, todasFichas, registros] =
       await Promise.all([
+        read($, diag),
         read($, tareas),
         read($, cerrados),
         read($, foco),
@@ -482,6 +510,11 @@ export const register: Register = on => {
           <Text mono dimColor>
             subagentes · sin sesiones. Aparecen aquí cuando lanzar.py lance un lote.
           </Text>
+          {diagnostico !== '' ? (
+            <Text mono color="warning" wrap="wrap">
+              {diagnostico}
+            </Text>
+          ) : null}
         </Box>
       )
     }
