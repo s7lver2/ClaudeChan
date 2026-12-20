@@ -10,7 +10,7 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 // Versión del código cargado (la misma que plugin.json): sirve para ver si una conversación antigua sigue con un mod viejo.
-const VERSION = '0.13.2'
+const VERSION = '0.13.3'
 const INDICE = '.subagentes/vivo.json'
 
 /** Carpetas donde puede estar .subagentes/: la raíz y el cwd de la sesión, sus padres y el repo principal si es un worktree. */
@@ -517,7 +517,9 @@ export const register: Register = on => {
     const { frame } = reloj0
     const ahora = await $.clock.now()
 
-    if (lista.length === 0) {
+    // Sin agentes visibles pero con historial (fichas o gasto del proyecto) se enseña el Resumen igualmente.
+    const hayHistorial = todasFichas.length > 0 || dinero.proyecto > 0
+    if (lista.length === 0 && !hayHistorial) {
       return (
         <Box flexDirection="column" padding="sm">
           <Text mono dimColor>
@@ -687,6 +689,16 @@ export const register: Register = on => {
           label={t === undefined ? '[ Resumen ]' : '  Resumen  '}
           onPress={() => cambiar('')}
         />
+        {lista.length === 0 && todas.length > 0 ? (
+          <Button
+            key="reabrir-resumen"
+            label={`↺ reabrir los cerrados (${todas.length})`}
+            onPress={() => {
+              void update($, cerrados, () => [])
+              void $.store.set('cerrados', '[]')
+            }}
+          />
+        ) : null}
         {enPestana.map(x => (
           <Box alignItems="center">
             <Button
@@ -814,7 +826,7 @@ export const register: Register = on => {
       const tests = acciones.filter(a => ES_EJECUCION.test(a.n) && ES_TEST.test(a.a)).length
       const imagenes = lista.reduce((n, x) => n + x.imagenes.length, 0)
       const atascados = lista.filter(x => atascado(x, ahora))
-      const durMax = lista.reduce((m, x) => (segundos(x, ahora) > segundos(m, ahora) ? x : m), lista[0]!)
+      const durMax = lista.reduce<Tarea | undefined>((m, x) => (m === undefined || segundos(x, ahora) > segundos(m, ahora) ? x : m), undefined)
       const durTotal = Math.max(...lista.map(x => segundos(x, ahora)))
 
       const kv = (k: string, v: string, sub = '') => (
@@ -975,7 +987,7 @@ export const register: Register = on => {
             {kv('Ficheros', String(rutas.size), rutas.size === 0 ? 'solo lectura' : 'tocados')}
             {kv('Ejecuciones', String(ejecuciones), `${tests} de tests`)}
             {kv('Tokens', fmtTok(totalTok, !hayEstimado), hayEstimado ? 'parte estimados' : 'informados por el CLI')}
-            {kv('Más largo', tiempo(segundos(durMax, ahora)), durMax.id)}
+            {kv('Más largo', durMax ? tiempo(segundos(durMax, ahora)) : '—', durMax?.id ?? '')}
             {imagenes > 0 ? kv('Imágenes', String(imagenes)) : null}
             {atascados.length > 0 ? kv('Atascados', String(atascados.length), atascados.map(x => x.id).join(', ')) : null}
             {kv('Coste visible', fmtEur(totalEur), comparar(totalEur))}
