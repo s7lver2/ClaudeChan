@@ -127,6 +127,8 @@ Medido en tres tareas reales de MiniMax con Hermes (31, 46 y 76 min; 96 a 178 tu
 6. **Pruebas de integración solo en el hito.** Arrancar el servicio y repetir curls tras cada edición multiplica los turnos; pide un único script que haga la comprobación entera y se ejecute una vez al terminar.
 7. **Esfuerzo de razonamiento.** `reasoning_effort: medium` deja turnos de más de 30 s que suman la mitad del tiempo de modelo. Para tareas de implementación con especificación cerrada prueba `low` en **una** tarea y compara el informe antes de generalizarlo.
 
+Resultado medido tras aplicar 1 y 2 (5 tareas antes, 9 después, de tipos distintos): `patch` pasó de una mediana de 14 s a 6 s, `write_file` de 4,3 a 3,2 s, el tiempo en `cargo` por tarea de 2 a 3 min a menos de 1 min, y la primera edición llegó a los 6 min en vez de a los 8. Los turnos (133→124) y los tokens (~85-90k de salida) **no** bajaron: esos ajustes ahorran tiempo, no consumo de MiniMax. Para gastar menos hay que recortar turnos y contexto (puntos 3, 5 y 6).
+
 Mide con el panel: el gráfico de tokens y `.subagentes/fichas.json` guardan duración, tokens y coste por ejecución; compara antes y después de cambiar algo.
 
 ## 5. Revisar mockups frame a frame

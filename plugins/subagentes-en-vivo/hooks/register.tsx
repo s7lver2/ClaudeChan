@@ -10,7 +10,7 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 // Versión del código cargado (la misma que plugin.json): sirve para ver si una conversación antigua sigue con un mod viejo.
-const VERSION = '0.12.2'
+const VERSION = '0.13.0'
 const INDICE = '.subagentes/vivo.json'
 
 /** Carpetas donde puede estar .subagentes/: la raíz y el cwd de la sesión, sus padres y el repo principal si es un worktree. */
@@ -494,7 +494,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Select } = $.ui.resolve(e)
     // Las lecturas van en paralelo: cuanto menos tarda un dibujo, menos pulsaciones caen a mitad de uno.
     const [diagnostico, todas, cerr, elegido, desplegados, verRazon, siguiendo, reloj0, cuota, dinero, todasFichas, registros] =
       await Promise.all([
@@ -641,6 +641,16 @@ export const register: Register = on => {
       </Box>
     )
 
+    // Con pocos agentes, una pestaña cada uno. Con muchos, solo los que trabajan (más el que estás viendo) llevan
+    // pestaña; el resto de terminados se elige en un desplegable, para que la barra no ocupe media pantalla.
+    const MAX_PESTANAS = 6
+    const compacto = lista.length > MAX_PESTANAS
+    const orden = (x: Tarea) => (terminada(x) ? 1 : 0)
+    const enPestana = (compacto ? lista.filter(x => !terminada(x) || x.id === t?.id) : [...lista]).sort(
+      (x, y) => orden(x) - orden(y),
+    )
+    const enSelector = compacto ? lista.filter(x => terminada(x) && x.id !== t?.id) : []
+    const hechas = lista.filter(terminada)
     const pestanas = (
       <Box gap="sm" flexWrap="wrap" alignItems="center">
         <Button
@@ -648,7 +658,7 @@ export const register: Register = on => {
           label={t === undefined ? '[ Resumen ]' : '  Resumen  '}
           onPress={() => cambiar('')}
         />
-        {lista.map(x => (
+        {enPestana.map(x => (
           <Box alignItems="center">
             <Button
               key={x.id}
@@ -658,11 +668,28 @@ export const register: Register = on => {
             {terminada(x) ? <Button key={`x-${x.id}`} label="✕" onPress={() => cerrar([x.id])} /> : null}
           </Box>
         ))}
-        {lista.filter(terminada).length > 1 ? (
+        {enSelector.length > 0 ? (
+          <Select
+            key="terminados"
+            label="Terminados"
+            value=""
+            options={[
+              { value: '', label: `elegir (${enSelector.length})…` },
+              ...enSelector.map(x => ({
+                value: x.id,
+                label: `${glifo(x.estado, 0)} ${x.id} · ${tiempo(segundos(x, ahora))} · ${fmtEur(costeEur(x))}`,
+              })),
+            ]}
+            onSelect={v => {
+              if (v !== '') cambiar(v)
+            }}
+          />
+        ) : null}
+        {hechas.length > 1 ? (
           <Button
             key="cerrar-hechos"
-            label={`✕ cerrar terminados (${lista.filter(terminada).length})`}
-            onPress={() => cerrar(lista.filter(terminada).map(x => x.id))}
+            label={`✕ cerrar terminados (${hechas.length})`}
+            onPress={() => cerrar(hechas.map(x => x.id))}
           />
         ) : null}
       </Box>
