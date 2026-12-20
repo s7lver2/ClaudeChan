@@ -10,6 +10,25 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 const INDICE = '.subagentes/vivo.json'
+
+/** Carpetas donde puede estar .subagentes/: la raíz y el cwd de la sesión, sus padres y el repo principal si es un worktree. */
+function candidatas(...dirs: string[]): string[] {
+  const out: string[] = []
+  for (const d of dirs) {
+    const p = d.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (p === '') continue
+    const wt = p.search(/\/\.worktrees\//)
+    if (wt > 0) out.push(p.slice(0, wt))
+    let q = p
+    while (q.length > 2) {
+      out.push(q)
+      const i = q.lastIndexOf('/')
+      if (i <= 0) break
+      q = q.slice(0, i)
+    }
+  }
+  return [...new Set(out)]
+}
 // Toda la conversación, hasta donde aguante: el log se lee entero (hasta 4 MiB) y se guardan hasta 2000 eventos.
 const EVENTOS_GUARDADOS = 2000
 const BYTES_COLA = 4 * 1024 * 1024
@@ -122,9 +141,13 @@ export const register: Register = on => {
   let ultimasFichas = ''
   let ultimoGuardado = 0
   const baseSesion = new Map<string, number>()
+  // Carpeta que contiene .subagentes/ (donde lanzar.py escribe el índice). La sesión puede haber saltado a un worktree,
+  // así que no se da por buena la raíz: se busca y se vuelve a buscar mientras no aparezca.
+  let base = ''
+  let ultimaBusqueda = 0
+  const en = (rel: string) => `${base}/${rel}`
 
   on('session.start', async ($, e, next) => {
-    raiz = await $.session.root()
     inicioSesion = await $.clock.now()
     await $.command.register({
       name: 'subagentes',
@@ -133,11 +156,32 @@ export const register: Register = on => {
 
     // Lee el índice y los logs.
     $.clock.every(500, async () => {
+      if (base === '' && (await $.clock.now()) - ultimaBusqueda > 3000) {
+        ultimaBusqueda = await $.clock.now()
+        const dirs: string[] = []
+        try {
+          dirs.push(await $.session.root(), await $.session.cwd())
+        } catch {
+          // sin sesión de la que leer
+        }
+        for (const c of candidatas(...dirs)) {
+          try {
+            await $.fs.stat(`${c}/${INDICE}`)
+            base = c
+            raiz = c
+            break
+          } catch {
+            // no está aquí
+          }
+        }
+      }
+      if (base === '') return // todavía no hay ningún lote lanzado
       let indice: Indice
       try {
-        indice = JSON.parse(await $.fs.read(INDICE))
+        indice = JSON.parse(await $.fs.read(en(INDICE)))
       } catch {
-        return // todavía no hay ningún lote lanzado
+        base = '' // el índice ya no está ahí: se busca de nuevo
+        return
       }
 
       if (!cargado) {
@@ -282,7 +326,7 @@ export const register: Register = on => {
         await $.store.set(`fichas:${raiz}`, JSON.stringify(libro))
         // Copia legible para estadísticas fuera del panel. .subagentes/ ya está ignorado por git.
         try {
-          await $.fs.write('.subagentes/fichas.json', JSON.stringify(Object.values(libro), null, 1))
+          await $.fs.write(en('.subagentes/fichas.json'), JSON.stringify(Object.values(libro), null, 1))
         } catch {
           // sin permiso de escritura: queda el almacén
         }
@@ -469,18 +513,18 @@ export const register: Register = on => {
     const detener = async (id: string) => {
       let n = 1
       try {
-        const previo = JSON.parse(await $.fs.read('.subagentes/ordenes.json')) as { ordenes: { n: number }[] }
+        const previo = JSON.parse(await $.fs.read(en('.subagentes/ordenes.json'))) as { ordenes: { n: number }[] }
         n = Math.max(0, ...previo.ordenes.map(o => o.n)) + 1
       } catch {
         // primera orden
       }
-      await $.fs.write('.subagentes/ordenes.json', JSON.stringify({ ordenes: [{ n, accion: 'detener', id }] }))
+      await $.fs.write(en('.subagentes/ordenes.json'), JSON.stringify({ ordenes: [{ n, accion: 'detener', id }] }))
       $.ui.toast(`Deteniendo ${id}…`)
     }
     const reintentar = async (id: string) => {
       let lanzar: string[] | undefined
       try {
-        lanzar = (JSON.parse(await $.fs.read(INDICE)) as { lanzar?: string[] }).lanzar
+        lanzar = (JSON.parse(await $.fs.read(en(INDICE))) as { lanzar?: string[] }).lanzar
       } catch {
         lanzar = undefined
       }
