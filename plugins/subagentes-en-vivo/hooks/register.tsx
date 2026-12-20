@@ -10,7 +10,7 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 // Versión del código cargado (la misma que plugin.json): sirve para ver si una conversación antigua sigue con un mod viejo.
-const VERSION = '0.13.0'
+const VERSION = '0.13.1'
 const INDICE = '.subagentes/vivo.json'
 
 /** Carpetas donde puede estar .subagentes/: la raíz y el cwd de la sesión, sus padres y el repo principal si es un worktree. */
@@ -576,6 +576,33 @@ export const register: Register = on => {
         // primera orden
       }
       await $.fs.write(en('.subagentes/ordenes.json'), JSON.stringify({ ordenes: [{ n, accion: 'detener', id }] }))
+      // Si el lanzador ya no late (murió o se detuvo), nadie leerá la orden: se mata el proceso por su pid
+      // y se marca la fila a mano.
+      try {
+        const ind = JSON.parse(await $.fs.read(en(INDICE))) as { tareas: { id: string; estado: string; pid?: number; pulso?: number }[] }
+        const fila = ind.tareas.find(x => x.id === id)
+        if (fila && (fila.estado === 'EN_CURSO' || fila.estado === 'EN_COLA') && (!fila.pulso || (await $.clock.now()) - fila.pulso > 30_000)) {
+          if (fila.pid) {
+            const pid = String(fila.pid)
+            try {
+              await $.process.run(['taskkill', '/F', '/T', '/PID', pid])
+            } catch {
+              try {
+                await $.process.run(['kill', '-9', pid])
+              } catch {
+                // ya no existía
+              }
+            }
+          }
+          const de = JSON.parse(await $.fs.read(en(INDICE))) as { tareas: { id: string; estado: string; fin_ms?: number | null }[] }
+          for (const x of de.tareas) if (x.id === id) Object.assign(x, { estado: 'DETENIDO', fin_ms: await $.clock.now() })
+          await $.fs.write(en(INDICE), JSON.stringify(de))
+          $.ui.toast(`${id} detenido${fila.pid ? '' : ' (sin pid: solo marcado)'}`)
+          return
+        }
+      } catch {
+        // sin índice legible: queda la orden
+      }
       $.ui.toast(`Deteniendo ${id}…`)
     }
     const reintentar = async (id: string) => {
@@ -960,7 +987,7 @@ export const register: Register = on => {
     }
 
     // ================= UN AGENTE =================
-    const corriendo = t.estado === 'EN_CURSO'
+    const corriendo = t.estado === 'EN_CURSO' || t.estado === 'ABANDONADO'
     const verbo = VERBOS[Math.floor(frame / 40) % VERBOS.length] ?? 'Trabajando'
     // Estado global de los resultados: normal → expandido ("*") → comprimido ("-*") → normal. Cada paso borra las marcas sueltas.
     const modo = desplegados.includes('*') ? 'abierto' : desplegados.includes('-*') ? 'cerrado' : 'normal'

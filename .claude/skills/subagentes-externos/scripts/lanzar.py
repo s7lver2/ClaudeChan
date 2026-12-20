@@ -244,6 +244,7 @@ def correr(o, cwd, registro, minutos, id_=None):
                              env=entorno, start_new_session=os.name != "nt")
         if id_:
             _procesos[id_] = p
+            indice_actualizar(id_, pid=p.pid)  # el panel puede matarlo aunque este lanzador muera
         try:
             return p.wait(timeout=minutos * 60)
         except subprocess.TimeoutExpired:
