@@ -10,7 +10,7 @@ import type { Parseado } from './parse'
 
 const PANE = 'subagentes'
 // Versión del código cargado (la misma que plugin.json): sirve para ver si una conversación antigua sigue con un mod viejo.
-const VERSION = '0.13.3'
+const VERSION = '0.13.4'
 const INDICE = '.subagentes/vivo.json'
 
 /** Carpetas donde puede estar .subagentes/: la raíz y el cwd de la sesión, sus padres y el repo principal si es un worktree. */
